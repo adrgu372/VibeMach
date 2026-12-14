@@ -1,0 +1,17 @@
+/dist/
+/dist-stage/
+/build/
+/qemu/build/
+/raspberry-pi/build/
+*.log
+*.tmp
+*.ppm
+/VibeMach-Zero2W-SD.img*
+/qemu/desktop-*.ext4
+/qemu/manual-test.ext4
+/qemu/notepad-test.ext4
+**/VIBESSH/
+**/hostseed.bin
+**/authorized_keys
+**/wifi.conf
+**/.env

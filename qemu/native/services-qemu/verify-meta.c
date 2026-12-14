@@ -1,0 +1,9 @@
+/* Independent libext2fs verification of names, contents, bitmaps and counts. */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <ext2fs/ext2fs.h>
+static void check_file(ext2_filsys fs,const char *name,unsigned len){ext2_ino_t ino;struct ext2_inode v;ext2_file_t f;unsigned char buf[16384];unsigned n;assert(!ext2fs_namei(fs,2,2,name,&ino));assert(ext2fs_test_inode_bitmap2(fs->inode_map,ino));assert(!ext2fs_read_inode(fs,ino,&v)&&v.i_links_count==1&&v.i_size==len);assert(!ext2fs_file_open(fs,ino,0,&f));assert(!ext2fs_file_read(f,buf,sizeof(buf),&n)&&n==len);for(unsigned i=0;i<n;i++)assert(buf[i]==i%251);assert(!ext2fs_file_close(f));}
+static void check_dir(ext2_filsys fs,const char *name,unsigned links){ext2_ino_t ino;struct ext2_inode v;assert(!ext2fs_namei(fs,2,2,name,&ino));assert(!ext2fs_read_inode(fs,ino,&v)&&LINUX_S_ISDIR(v.i_mode)&&v.i_links_count==links);}
+int main(int argc,char **argv){assert(argc==3);ext2_filsys fs;assert(!ext2fs_open(argv[1],0,0,0,unix_io_manager,&fs));assert(!ext2fs_read_bitmaps(fs));assert(!(fs->super->s_feature_incompat&4));assert(!ext2fs_bg_itable_unused(fs,0));unsigned b=0,i=0;for(unsigned k=0;k<fs->super->s_blocks_count;k++)if(!ext2fs_test_block_bitmap2(fs->block_map,k))b++;for(unsigned k=1;k<=fs->super->s_inodes_count;k++)if(!ext2fs_test_inode_bitmap2(fs->inode_map,k))i++;assert(b==fs->super->s_free_blocks_count&&i==fs->super->s_free_inodes_count);if(!strcmp(argv[2],"populated")){check_file(fs,"/work/sub/data",16384);check_file(fs,"/moved",5000);check_dir(fs,"/work",3);check_dir(fs,"/work/sub",2);}else{ext2_ino_t ino;assert(ext2fs_namei(fs,2,2,"/work",&ino));assert(ext2fs_namei(fs,2,2,"/moved",&ino));assert(i==1008&&b==2993);}
+assert(!ext2fs_close(fs));printf("[EXTERNAL] libext2fs PASS %s; free blocks=%u inodes=%u\n",argv[2],b,i);return 0;}

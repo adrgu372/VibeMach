@@ -1,0 +1,13 @@
+Complete boot image: 243524 bytes
+Kernel image excluding InitRAMFS and regression worker: 156548 bytes
+Embedded InitRAMFS: 76976 bytes
+Embedded regression worker ELF: 10000 bytes
+Static BSS: 11627408 bytes
+General kernel heap: 0 bytes
+Reserved CPU stacks (in BSS): 65536 bytes
+Reserved user stacks (in BSS): 524288 bytes
+Reserved user images (in BSS): 8126464 bytes
+Reserved driver DMA pool (in BSS): 65536 bytes
+Total static boot memory including alignment: 11870944 bytes
+Configured core budget: 1048576
+Configured boot image budget: disabled

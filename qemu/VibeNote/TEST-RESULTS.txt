@@ -1,0 +1,31 @@
+[ELF] PASS original VibeMach loader accepted 29456-byte executable at 0x80000000
+[MODEL] PASS key mapping, modifiers, repeat, line navigation, selection, erase, capacity and scroll
+[NOTEPAD] Native editor ready; input devices=2; /disk/notepad.txt
+[NOTEPAD] SAVED 20 bytes: /disk/notepad.txt
+[NOTEPAD] closed
+[NOTEPAD] Native editor ready; input devices=2; /disk/notepad.txt
+[NOTEPAD] SAVED 18 bytes: /disk/notepad.txt
+[NOTEPAD] closed
+[NOTEPAD] Native editor ready; input devices=2; /disk/notepad.txt
+[NOTEPAD] closed
+[NOTEPAD] Native editor ready; input devices=2; /disk/notepad.txt
+[NOTEPAD] SAVED 18 bytes: /disk/notepad.txt
+[NOTEPAD] closed
+[HOST GUI] PASS 11 frames, 220 blits, create/reopen/replace, mouse Save, discard guard, clean close
+[ELF] PASS original VibeMach loader accepted 29456-byte executable at 0x80000000
+[MODEL] PASS key mapping, modifiers, repeat, line navigation, selection, erase, capacity and scroll
+[NOTEPAD] Native editor ready; input devices=2; /disk/notepad.txt
+[NOTEPAD] SAVED 20 bytes: /disk/notepad.txt
+[NOTEPAD] closed
+[NOTEPAD] Native editor ready; input devices=2; /disk/notepad.txt
+[NOTEPAD] SAVED 18 bytes: /disk/notepad.txt
+[NOTEPAD] closed
+[NOTEPAD] Native editor ready; input devices=2; /disk/notepad.txt
+[NOTEPAD] closed
+[NOTEPAD] Native editor ready; input devices=2; /disk/notepad.txt
+[NOTEPAD] SAVED 18 bytes: /disk/notepad.txt
+[NOTEPAD] closed
+[HOST GUI] PASS 11 frames, 220 blits, create/reopen/replace, mouse Save, discard guard, clean close
+
+[QA] Shell syntax checked; original kernel SHA-256 unchanged.
+[QA] QEMU / real EXT4 integration not run: tools unavailable here.

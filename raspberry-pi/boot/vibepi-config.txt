@@ -1,0 +1,15 @@
+# Pi Zero 2 W only. Use a disposable boot card with matched Pi boot firmware.
+[pi02]
+arm_64bit=1
+kernel=vibepi8.img
+kernel_address=0x80000
+enable_uart=1
+dtoverlay=disable-bt
+gpu_mem=64
+hdmi_force_hotplug=1
+hdmi_group=1
+hdmi_mode=16
+disable_overscan=1
+max_framebuffer_width=1920
+max_framebuffer_height=2160
+[all]

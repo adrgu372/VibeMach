@@ -1,0 +1,70 @@
+--- a/qemu/VibeDesktopKDE/desktop.c
++++ b/qemu/VibeDesktopKDE/desktop.c
+@@ -172,7 +172,7 @@
+ #define TRAY_X (SCREEN_WIDTH-230)
+ static void menu_damage(void){add_damage(MENU_X-9,MENU_Y-9,MENU_W+18,MENU_H+20);}
+ static void menu_toggle(void){menu_damage();menu_open=!menu_open;dock_damage();}
+-static void draw_menu(void){if(!menu_open)return;shadow(MENU_X,MENU_Y,MENU_W,MENU_H);roundrect(MENU_X,MENU_Y,MENU_W,MENU_H,6,C(0xb9c7d2),255);roundrect(MENU_X+1,MENU_Y+1,MENU_W-2,MENU_H-2,5,C(0xf0f4f7),255);int x=MENU_X+12,y=MENU_Y+12;text(x,y,"VibeOS  |  Applications",INK,0);rect(MENU_X+1,y+28,MENU_W-2,1,LINE);rect(MENU_X+1,y+29,117,MENU_H-91,C(0xe4ebf0));text(x,y+44,"Applications",INK,0);text(x,y+67,"System",MUTED,0);for(int i=0;i<MAX_WINDOWS;i++){int xx=MENU_X+126,yy=y+35+i*42;if(inside(mx,my,xx,yy,MENU_W-136,39))roundrect(xx,yy,MENU_W-136,39,4,C(0xc5e4f9),255);icon(i,xx+5,yy+5,29);text(xx+45,yy+10,titles[i],INK,0);}rect(MENU_X+1,MENU_Y+MENU_H-40,MENU_W-2,1,LINE);button(x,MENU_Y+MENU_H-32,146,"Exit desktop",0);text(MENU_X+198,MENU_Y+MENU_H-28,"Native session",MUTED,0);}
++static void draw_menu(void){if(!menu_open)return;shadow(MENU_X,MENU_Y,MENU_W,MENU_H);roundrect(MENU_X,MENU_Y,MENU_W,MENU_H,6,C(0xb9c7d2),255);roundrect(MENU_X+1,MENU_Y+1,MENU_W-2,MENU_H-2,5,C(0xf0f4f7),255);int x=MENU_X+12,y=MENU_Y+12;text(x,y,"VibeMach  |  Applications",INK,0);rect(MENU_X+1,y+28,MENU_W-2,1,LINE);rect(MENU_X+1,y+29,117,MENU_H-91,C(0xe4ebf0));text(x,y+44,"Applications",INK,0);text(x,y+67,"System",MUTED,0);for(int i=0;i<MAX_WINDOWS;i++){int xx=MENU_X+126,yy=y+35+i*42;if(inside(mx,my,xx,yy,MENU_W-136,39))roundrect(xx,yy,MENU_W-136,39,4,C(0xc5e4f9),255);icon(i,xx+5,yy+5,29);text(xx+45,yy+10,titles[i],INK,0);}rect(MENU_X+1,MENU_Y+MENU_H-40,MENU_W-2,1,LINE);button(x,MENU_Y+MENU_H-32,146,"Exit desktop",0);text(MENU_X+198,MENU_Y+MENU_H-28,"Native session",MUTED,0);}
+ static void draw_dock(void){rect(0,BOTTOM,SCREEN_WIDTH,DOCK_HEIGHT,C(0xdde5eb));rect(0,BOTTOM,SCREEN_WIDTH,1,C(0xb4c3ce));roundrect(7,DOCK_Y,41,40,4,menu_open?C(0xc2def1):C(0xeaf0f4),255);line(18,DOCK_Y+11,29,DOCK_Y+20,BLUE);line(29,DOCK_Y+20,18,DOCK_Y+29,BLUE);line(24,DOCK_Y+11,35,DOCK_Y+20,BLUE);line(35,DOCK_Y+20,24,DOCK_Y+29,BLUE);for(int i=0;i<MAX_WINDOWS;i++){int x=DOCK_X+i*DOCK_STEP;int hot=inside(mx,my,x,DOCK_Y,DOCK_STEP-3,40);roundrect(x,DOCK_Y,DOCK_STEP-3,40,4,focused_window==i?C(0xc5def1):hot?C(0xeaf1f6):C(0xdde5eb),255);icon(i,x+5,DOCK_Y+5,30);text(x+42,DOCK_Y+12,labels[i],INK,0);if(windows[i].active)rect(x+4,DOCK_Y+37,DOCK_STEP-11,3,focused_window==i?BLUE:C(0x8ca6ba));}text(830,DOCK_Y+12,notice,MUTED,0);int tx=TRAY_X;rect(tx-8,DOCK_Y+4,1,30,C(0xc2ced8));for(int i=0;i<4;i++)rect(tx+i*5,DOCK_Y+25-i*4,3,4+i*4,wifi_ok&&wlan.state==VM_WIFI_CONNECTED?C(0x238e70):wired_ok?BLUE:MUTED);text(tx+24,DOCK_Y+12,"Network",INK,0);text(tx+95,DOCK_Y+12,panel_clock,INK,0);text(tx+162,DOCK_Y+12,"Exit",BLUE,0);}
+ /* Geometric wallpaper: a handful of opaque spans per scanline, no texture RAM. */
+ static void draw_background(void){for(int y=clip.y0;y<clip.y1;y++){uint32_t base=mix(C(0x203e58),C(0x81b7b2),(unsigned)y*255/(SCREEN_HEIGHT-1));rect(clip.x0,y,clip.x1-clip.x0,1,base);int a=SCREEN_WIDTH/5+y*3/4,b=SCREEN_WIDTH*3/4-y/3,c=SCREEN_WIDTH*7/8-y/2;rect(0,y,min_i(a,SCREEN_WIDTH),1,mix(base,C(0x193d50),105));rect(a,y,max_i(0,b-a),1,mix(base,C(0x3e8784),90));rect(c,y,SCREEN_WIDTH-c,1,mix(base,C(0xa4ced0),85));int d=SCREEN_WIDTH/2+y/2;rect(d,y,max_i(0,SCREEN_WIDTH-d),1,mix(base,C(0x579fa5),105));}}
+--- a/raspberry-pi/desktop/desktop.c
++++ b/raspberry-pi/desktop/desktop.c
+@@ -137,7 +137,7 @@
+ /* Command-oriented local diagnostic terminal. No fake PTY or process loader. */
+ static char term_log[TERM_CAP+1],term_line[127];static unsigned term_len,term_in;
+ static void term_puts(const char *s){unsigned n=(unsigned)strlen(s);if(n>TERM_CAP)n=TERM_CAP;if(n>TERM_CAP-term_len){unsigned cut=n-(TERM_CAP-term_len);memmove(term_log,term_log+cut,term_len-cut);term_len-=cut;}memcpy(term_log+term_len,s,n);term_len+=n;term_log[term_len]=0;}
+-static void term_start(void){if(!term_len)term_puts("VibePi native diagnostic shell\nType help.\n");}
++static void term_start(void){if(!term_len)term_puts("VibeMach native diagnostic shell\nType help.\n");}
+ static void term_submit(void){char reply[512];term_puts("pi> ");term_puts(term_line);term_puts("\n");pi_command(term_line,reply,sizeof(reply),0);term_puts(reply);term_in=0;term_line[0]=0;window_damage(TERM);}
+ static void draw_term(window_t *w){int x=w->x+1,y=w->y+TITLE_BAR_HEIGHT+1,b=w->y+w->h-30;rect(x,y,w->w-2,w->h-TITLE_BAR_HEIGHT-2,BGTERM);int cols=max_i(1,(w->w-18)/8),rows=max_i(1,(b-y-10)/17);unsigned starts[64],lens[64],count=0,start=0;for(unsigned i=0;i<=term_len;i++){if(i==term_len||term_log[i]=='\n'||(int)(i-start)==cols){unsigned ix=count%ARR(starts);starts[ix]=start;lens[ix]=i-start;count++;start=i+(i<term_len&&term_log[i]=='\n');}}unsigned first=count>(unsigned)rows?count-(unsigned)rows:0;for(unsigned i=first;i<count;i++){unsigned ix=i%ARR(starts);for(unsigned j=0;j<lens[ix];j++)glyph(x+8+(int)j*8,y+5+(int)(i-first)*17,(unsigned char)term_log[starts[ix]+j],TGREEN,1);}rect(x,b,w->w-2,29,C(0x233d54));text(x+8,b+5,"> ",TGREEN,1);int avail=max_i(1,cols-4);unsigned offset=term_in>(unsigned)avail?term_in-(unsigned)avail:0;text(x+32,b+5,term_line+offset,WHITE,1);if(focused_window==TERM)rect(x+32+(int)(term_in-offset)*8,b+7,1,14,TGREEN);}
+ 
+@@ -162,7 +162,7 @@
+ static void draw_window(int i){window_t *w=&windows[i];if(!w->active||w->minimized||!intersects_clip(w->x-8,w->y-8,w->w+16,w->h+20))return;int x=w->x,y=w->y,ww=w->w,hh=w->h,focus=focused_window==i;shadow(x,y,ww,hh);roundrect(x,y,ww,hh,5,C(0xa6b1bc),255);roundrect(x+1,y+1,ww-2,hh-2,4,WHITE,255);roundrect(x+1,y+1,ww-2,TITLE_BAR_HEIGHT+3,4,focus?C(0xe8edf2):C(0xdce3e9),255);rect(x+1,y+TITLE_BAR_HEIGHT,ww-2,hh-TITLE_BAR_HEIGHT-2,WHITE);rect(x+1,y+TITLE_BAR_HEIGHT,ww-2,1,C(0xc9d2dc));roundrect(x+8,y+7,18,18,4,iconcolors[i],255);text(x+37,y+7,titles[i],focus?INK:MUTED,0);int bx=x+ww-82;line(bx+8,y+18,bx+19,y+18,INK);bx+=26;rect(bx+8,y+11,11,1,INK);rect(bx+8,y+20,11,1,INK);rect(bx+8,y+11,1,10,INK);rect(bx+18,y+11,1,10,INK);bx+=26;line(bx+8,y+11,bx+18,y+21,INK);line(bx+18,y+11,bx+8,y+21,INK);if(i==NOTES&&doc.modified)circle(x+ww-94,y+16,3,BLUE);damage_t old=clip;clip=intersect(old,(damage_t){x+1,y+TITLE_BAR_HEIGHT+1,x+ww-1,y+hh-2});switch(i){case NOTES:draw_note(w);break;case FILES:draw_files(w);break;case TERM:draw_term(w);break;case MONITOR:draw_monitor(w);break;case NETWORK:draw_network(w);break;}clip=old;for(int k=0;k<3;k++)rect(x+ww-5-k*3,y+hh-5,2,2,C(0xa5b7c8));for(int k=0;k<2;k++)rect(x+ww-5-k*3,y+hh-8,2,2,C(0xa5b7c8));}
+ static void menu_damage(void){add_damage(MENU_X-9,MENU_Y-9,MENU_W+18,MENU_H+20);}
+ static void menu_toggle(void){menu_damage();menu_open=!menu_open;dock_damage();}
+-static void draw_menu(void){if(!menu_open)return;shadow(MENU_X,MENU_Y,MENU_W,MENU_H);roundrect(MENU_X,MENU_Y,MENU_W,MENU_H,6,C(0xb9c7d2),255);roundrect(MENU_X+1,MENU_Y+1,MENU_W-2,MENU_H-2,5,C(0xf0f4f7),255);int x=MENU_X+12,y=MENU_Y+12;text(x,y,"VibeOS  |  Applications",INK,0);rect(MENU_X+1,y+28,MENU_W-2,1,LINE);rect(MENU_X+1,y+29,117,MENU_H-91,C(0xe4ebf0));text(x,y+44,"Applications",INK,0);text(x,y+67,"System",MUTED,0);for(int i=0;i<MAX_WINDOWS;i++){int xx=MENU_X+126,yy=y+35+i*42;if(inside(mx,my,xx,yy,MENU_W-136,39))roundrect(xx,yy,MENU_W-136,39,4,C(0xc5e4f9),255);icon(i,xx+5,yy+5,29);text(xx+45,yy+10,titles[i],INK,0);}rect(MENU_X+1,MENU_Y+MENU_H-40,MENU_W-2,1,LINE);button(x,MENU_Y+MENU_H-32,146,"Exit desktop",0);text(MENU_X+198,MENU_Y+MENU_H-28,"Pi session",MUTED,0);}
++static void draw_menu(void){if(!menu_open)return;shadow(MENU_X,MENU_Y,MENU_W,MENU_H);roundrect(MENU_X,MENU_Y,MENU_W,MENU_H,6,C(0xb9c7d2),255);roundrect(MENU_X+1,MENU_Y+1,MENU_W-2,MENU_H-2,5,C(0xf0f4f7),255);int x=MENU_X+12,y=MENU_Y+12;text(x,y,"VibeMach  |  Applications",INK,0);rect(MENU_X+1,y+28,MENU_W-2,1,LINE);rect(MENU_X+1,y+29,117,MENU_H-91,C(0xe4ebf0));text(x,y+44,"Applications",INK,0);text(x,y+67,"System",MUTED,0);for(int i=0;i<MAX_WINDOWS;i++){int xx=MENU_X+126,yy=y+35+i*42;if(inside(mx,my,xx,yy,MENU_W-136,39))roundrect(xx,yy,MENU_W-136,39,4,C(0xc5e4f9),255);icon(i,xx+5,yy+5,29);text(xx+45,yy+10,titles[i],INK,0);}rect(MENU_X+1,MENU_Y+MENU_H-40,MENU_W-2,1,LINE);button(x,MENU_Y+MENU_H-32,146,"Exit desktop",0);text(MENU_X+198,MENU_Y+MENU_H-28,"Pi session",MUTED,0);}
+ static void draw_dock(void){rect(0,BOTTOM,SCREEN_WIDTH,DOCK_HEIGHT,C(0xdde5eb));rect(0,BOTTOM,SCREEN_WIDTH,1,C(0xb4c3ce));roundrect(7,DOCK_Y,41,40,4,menu_open?C(0xc2def1):C(0xeaf0f4),255);line(18,DOCK_Y+11,29,DOCK_Y+20,BLUE);line(29,DOCK_Y+20,18,DOCK_Y+29,BLUE);line(24,DOCK_Y+11,35,DOCK_Y+20,BLUE);line(35,DOCK_Y+20,24,DOCK_Y+29,BLUE);for(int i=0;i<MAX_WINDOWS;i++){int x=DOCK_X+i*DOCK_STEP;int hot=inside(mx,my,x,DOCK_Y,DOCK_STEP-3,40);roundrect(x,DOCK_Y,DOCK_STEP-3,40,4,focused_window==i?C(0xc5def1):hot?C(0xeaf1f6):C(0xdde5eb),255);icon(i,x+5,DOCK_Y+5,30);text(x+42,DOCK_Y+12,labels[i],INK,0);if(windows[i].active)rect(x+4,DOCK_Y+37,DOCK_STEP-11,3,focused_window==i?BLUE:C(0x8ca6ba));}int tx=TRAY_X;rect(tx-8,DOCK_Y+4,1,30,C(0xc2ced8));for(int i=0;i<4;i++)rect(tx+i*5,DOCK_Y+25-i*4,3,4+i*4,wifi_ok&&wlan.state==VM_WIFI_CONNECTED?C(0x238e70):wired_ok?BLUE:MUTED);text(tx+24,DOCK_Y+12,"Network",INK,0);text(tx+95,DOCK_Y+12,panel_clock,INK,0);text(tx+162,DOCK_Y+12,"Exit",BLUE,0);}
+ /* Geometric wallpaper: a handful of opaque spans per scanline, no texture RAM. */
+ static void draw_background(void){for(int y=clip.y0;y<clip.y1;y++){uint32_t base=mix(C(0x203e58),C(0x81b7b2),(unsigned)y*255/(SCREEN_HEIGHT-1));rect(clip.x0,y,clip.x1-clip.x0,1,base);int a=SCREEN_WIDTH/5+y*3/4,b=SCREEN_WIDTH*3/4-y/3,c=SCREEN_WIDTH*7/8-y/2;rect(0,y,min_i(a,SCREEN_WIDTH),1,mix(base,C(0x193d50),105));rect(a,y,max_i(0,b-a),1,mix(base,C(0x3e8784),90));rect(c,y,SCREEN_WIDTH-c,1,mix(base,C(0xa4ced0),85));int d=SCREEN_WIDTH/2+y/2;rect(d,y,max_i(0,SCREEN_WIDTH-d),1,mix(base,C(0x579fa5),105));}}
+--- a/raspberry-pi/pi-main.c
++++ b/raspberry-pi/pi-main.c
+@@ -64,12 +64,12 @@
+     for(;;)asm volatile("wfe");
+ }
+ void pi_main(void) {
+-    pi_uart_init();printf("\nVibePi Desktop 0.2.1 (Pi single-core runtime)\n");
++    pi_uart_init();printf("\nVibeMach Desktop 0.2.2 (Pi single-core runtime)\n");
+     uint32_t rev=pi_revision();printf("[BOARD] revision %08x\n",rev);
+     if(!(rev&(1u<<23))||((rev>>4)&255)!=0x12u){printf("[BOARD] not a verified Zero 2 W; stopped before driver probes\n");return;}
+     int cache_rc=pi_cache_enable();printf("[MMU] selective cache rc=%d\n",cache_rc);
+     pi_rng_start();
+-    pi_screen_init();printf("VibePi Desktop 0.2.1 | Zero 2 W (HDMI + UART)\n");
++    pi_screen_init();printf("VibeMach Desktop 0.2.2 | Zero 2 W (HDMI + UART)\n");
+     printf("[BOARD] verified revision %08x\n",rev);
+     printf("[CONSOLE] %s | HDMI %ux%u | MMU/cache %s\n",pi_screen_mode(),pi_w,pi_h,pi_cache_active?"ON":"OFF");
+     unsigned long el,sctlr,daif;asm volatile("mrs %0,CurrentEL":"=r"(el));asm volatile("mrs %0,daif":"=r"(daif));
+--- a/raspberry-pi/platform.c
++++ b/raspberry-pi/platform.c
+@@ -21,7 +21,7 @@
+ void pi_net_service(void){static uint32_t last;uint32_t now=hal_get_time_us();if(pi_net_busy||!cyw43_available())return;if(pi_graphical&&(uint32_t)(now-last)<10000)return;last=now;pi_net_busy=1;net_poll_budget(pi_graphical?4:16);if(cyw43_link_state()!=WIFI_STATE_CONNECTED&&net_get_ip())dhcp_clear();pi_net_busy=0;pi_ssh_poll();pi_perf_net_us=hal_get_time_us()-now;if(pi_perf_net_us>pi_perf_net_peak_us)pi_perf_net_peak_us=pi_perf_net_us;}
+ int pi_command(const char *cmd,char *out,unsigned cap,int remote){
+  if(!strcmp(cmd,"help")){vibe_snprintf(out,cap,"help status uptime ip usb storage perf ssh-fingerprint%s\n",remote?"":" wifi-init gpu-test perf-reset rng-test ssh-on ssh-off");return 0;}
+- if(!strcmp(cmd,"status")){vibe_snprintf(out,cap,"VibePi Desktop 0.2.1 | CPU0 | HDMI %ux%u\nSDHOST/FAT32: %s | WLAN: %s | SSH: %s\n",pi_w,pi_h,pi_disk_ok?"mounted":"unavailable",cyw43_available()?"ready":"unavailable",pi_ssh_state()?"listening/session":"off");return 0;}
++ if(!strcmp(cmd,"status")){vibe_snprintf(out,cap,"VibeMach Desktop 0.2.2 | CPU0 | HDMI %ux%u\nSDHOST/FAT32: %s | WLAN: %s | SSH: %s\n",pi_w,pi_h,pi_disk_ok?"mounted":"unavailable",cyw43_available()?"ready":"unavailable",pi_ssh_state()?"listening/session":"off");return 0;}
+  if(!strcmp(cmd,"perf")){vibe_snprintf(out,cap,"HDMI %ux%u | MMU/cache %s | V3D self-test %s\nLast draw: %u us, %u pixels; USB/input %u us; network %u us\nPeak draw/input/network: %u / %u / %u us\n",pi_w,pi_h,pi_cache_active?"ON":"OFF",pi_gpu_ready()?"PASS":"not ready",pi_perf_draw_us,pi_perf_pixels,pi_perf_input_us,pi_perf_net_us,pi_perf_draw_peak_us,pi_perf_input_peak_us,pi_perf_net_peak_us);return 0;}
+  if(!remote&&!strcmp(cmd,"perf-reset")){pi_perf_draw_peak_us=pi_perf_input_peak_us=pi_perf_net_peak_us=0;vibe_snprintf(out,cap,"Performance peaks reset.\n");return 0;}
+  if(!strcmp(cmd,"uptime")){vibe_snprintf(out,cap,"%llu seconds\n",(unsigned long long)(hal_timer_get_ticks()/100));return 0;}
+--- a/raspberry-pi/ssh/sshd.c
++++ b/raspberry-pi/ssh/sshd.c
+@@ -139,7 +139,7 @@
+         else if(eq(name,n,"exec")&&!mode){unsigned z;const uint8_t *p=rs(&r,&z);if(done(&r)&&z<sizeof(line)){int valid=1;for(unsigned j=0;j<z;j++)if(p[j]<32||p[j]>126)valid=0;if(valid){memcpy(line,p,z);line[z]=0;mode=3;accept=exec=1;}}}
+         if(want&&!ch_simple(accept?99:100))return 0;
+         if(accept&&exec){unsigned rc=command(line);if(rc!=257)finish(rc==256?0:rc);return 1;}
+-        if(accept&&eq(name,n,"shell")){if(!ch_text("VibePi SSH diagnostic shell (read-only)\r\n")||!shell_prompt())return 0;}
++        if(accept&&eq(name,n,"shell")){if(!ch_text("VibeMach SSH diagnostic shell (read-only)\r\n")||!shell_prompt())return 0;}
+     }return 0;
+ }
+ static void connection(void){seqin=seqout=0;bytesin=bytesout=0;incrypt=outcrypt=0;uint8_t linebuf[256];unsigned used=0;memcpy(linebuf,banner,slen(banner));linebuf[slen(banner)]='\r';linebuf[slen(banner)+1]='\n';if(!transfer(linebuf,slen(banner)+2,1,2000))goto end;

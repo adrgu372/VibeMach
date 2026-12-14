@@ -1,0 +1,161 @@
+--- a/native/services-qemu/gpu-wire.h
++++ b/native/services-qemu/gpu-wire.h
+@@ -2,8 +2,8 @@
+ #define VIBE_GPU_WIRE_H
+ #include <stdint.h>
+ #include "abi/display_calls.h"
+-#define VG_WIDTH 640u
+-#define VG_HEIGHT 480u
++#define VG_WIDTH 1920u
++#define VG_HEIGHT 1080u
+ #define VG_BYTES (VG_WIDTH*VG_HEIGHT*4u)
+ #define VG_RESOURCE 1u
+ #define VG_FLAG_FENCE 1u
+@@ -23,5 +23,27 @@
+ _Static_assert(sizeof(struct vg_header)==24&&sizeof(struct vg_create)==40&&sizeof(struct vg_backing)==48&&sizeof(struct vg_scanout)==48&&sizeof(struct vg_transfer)==56&&sizeof(struct vg_flush)==48,"VirtIO GPU wire sizes");
+ static inline struct vg_header vg_hdr(unsigned op){return (struct vg_header){.type=op};}
+ static inline struct vg_rect vg_full(void){return (struct vg_rect){0,0,VG_WIDTH,VG_HEIGHT};}
++/* Accumulate a bounded dirty rectangle. All inputs are validated blits. */
++static inline int vg_rect_valid(struct vg_rect r){return r.w&&r.h&&r.x<VG_WIDTH&&r.y<VG_HEIGHT&&r.w<=VG_WIDTH-r.x&&r.h<=VG_HEIGHT-r.y;}
++static inline struct vg_rect vg_union(struct vg_rect a,struct vg_rect b){
++ if(!vg_rect_valid(b))return a;
++ if(!vg_rect_valid(a))return b;
++ uint32_t x=a.x<b.x?a.x:b.x,y=a.y<b.y?a.y:b.y;
++ uint32_t x1=a.x+a.w>b.x+b.w?a.x+a.w:b.x+b.w,y1=a.y+a.h>b.y+b.h?a.y+a.h:b.y+b.h;
++ return (struct vg_rect){x,y,x1-x,y1-y};
++}
++static inline uint64_t vg_offset(struct vg_rect r){return ((uint64_t)r.y*VG_WIDTH+r.x)*4u;}
++static inline uint64_t vg_rect_bytes(struct vg_rect r){return (uint64_t)r.w*r.h*4u;}
++static inline struct vg_transfer vg_transfer_rect(struct vg_rect r){return (struct vg_transfer){.h=vg_hdr(VG_TRANSFER),.rect=r,.offset=vg_offset(r),.resource=VG_RESOURCE};}
++static inline struct vg_flush vg_flush_rect(struct vg_rect r){return (struct vg_flush){.h=vg_hdr(VG_FLUSH),.rect=r,.resource=VG_RESOURCE};}
++/* Kernel display-only fast path; preserve byte-exact unaligned copies. */
++typedef uint32_t vg_word __attribute__((may_alias));
++static inline void vg_copy_pixels(void *dst,const void *src,unsigned n){
++ if(!(((uintptr_t)dst|(uintptr_t)src|n)&3u)){
++  vg_word *p=dst;const vg_word *q=src;unsigned words=n/4;
++  while(words>=4){p[0]=q[0];p[1]=q[1];p[2]=q[2];p[3]=q[3];p+=4;q+=4;words-=4;}
++  while(words--)*p++=*q++;
++ }else{uint8_t *p=dst;const uint8_t *q=src;while(n--)*p++=*q++;}
++}
+ static inline int vg_blit_valid(const struct vm_display_blit *r){if(!r->width||!r->height||r->x>=VG_WIDTH||r->y>=VG_HEIGHT||r->width>VG_WIDTH-r->x||r->height>VG_HEIGHT-r->y||r->stride<r->width*4||r->stride>VG_WIDTH*4||r->reserved||!r->pixels)return 0;uint64_t span=(uint64_t)(r->height-1)*r->stride+(uint64_t)r->width*4;return span<=UINT64_MAX-r->pixels;}
+ #endif
+--- a/native/services-qemu/main.c
++++ b/native/services-qemu/main.c
+@@ -423,7 +423,7 @@
+ static const struct vk_driver virtio_net_driver={.compatible="virtio,mmio",.kind=VK_NETWORK,.probe=virtio_net_probe,.attach=virtio_net_attach,.shutdown=virtio_net_shutdown};
+ 
+ static int virtio_gpu_probe(const struct vk_device *device){if(graphics.dma)return -19;return vmmio_probe((uintptr_t)device->mmio,16);}
+-static int virtio_gpu_attach(struct vk_device *device){uint64_t fb=pa(framebuffer);if(fb<board.ram_base||fb>board.ram_base+board.ram_size||VG_BYTES>board.ram_base+board.ram_size-fb)return -22;int r=vg_attach(&graphics,&dma_pool,(uintptr_t)device->mmio,fb);if(!r)puts("[DISPLAY] VirtIO GPU scanout 640x480 XRGB8888\n");return r;}
++static int virtio_gpu_attach(struct vk_device *device){uint64_t fb=pa(framebuffer);if(fb<board.ram_base||fb>board.ram_base+board.ram_size||VG_BYTES>board.ram_base+board.ram_size-fb)return -22;int r=vg_attach(&graphics,&dma_pool,(uintptr_t)device->mmio,fb);if(!r)puts("[DISPLAY] VirtIO GPU scanout 1920x1080 XRGB8888; dirty rectangles\n");return r;}
+ static void virtio_gpu_shutdown(struct vk_device *device){(void)device;if(vg_shutdown(&graphics,&dma_pool))fail("graphics shutdown");}
+ static const struct vk_driver virtio_gpu_driver={.compatible="virtio,mmio",.kind=VK_GRAPHICS,.probe=virtio_gpu_probe,.attach=virtio_gpu_attach,.shutdown=virtio_gpu_shutdown};
+ static int virtio_input_probe(const struct vk_device *device){if(input_devices[0].dma&&input_devices[1].dma)return -19;return vmmio_probe((uintptr_t)device->mmio,18);}
+@@ -1272,17 +1272,25 @@
+     for(unsigned j=0;j<n;j++)if(vp_ref(&pool,arena[pp][src+j].frame)){while(j)frame_drop(arena[pp][src+--j].frame);return -12;}
+     for(unsigned j=0;j<n;j++){struct vp_slot *v=&arena[pp][src+j];arena[cp][dst+j]=(struct vp_slot){.frame=v->frame,.perm=(unsigned char)r.protection,.max_perm=(unsigned char)r.protection};replace_page(cp,dst+j,slot_desc(&arena[cp][dst+j]));}return 0;
+ }
++/* The caller has already checked every source page. Keep page-table
++ * translation and use word copies for aligned scanout rows only. */
++static void display_copy_row(unsigned p,uint64_t a,void *dst,unsigned n){
++    uint8_t *b=dst;while(n){unsigned j=(unsigned)((a-NM_BASE)/NM_PG),off=(unsigned)(a&(NM_PG-1)),k=NM_PG-off;if(k>n)k=n;
++        const void *v=(const void *)(uintptr_t)((user_l3[p][j]&0x0000fffffffff000ULL)+off);
++        vg_copy_pixels(b,v,k);a+=k;b+=k;n-=k;
++    }
++}
+ static int64_t display_syscall(unsigned p,unsigned op,uint64_t a){
+     if(!(proc_caps[p]&VM_CAP_DISPLAY))return -13;display_poll();if(!graphics.ready||graphics.failed)return -19;
+-    if(op==VM_SYS_DISPLAY_OPEN){if(user_check(p,a,sizeof(struct vm_display_info),1))return -14;if(display_owner&&display_owner!=p+1)return -16;if(!display_owner){if(graphics.present_stage||graphics.pending)return -11;graphics.present_ack=0;memset(framebuffer,0,sizeof(framebuffer));input_events.head=input_events.count=0;display_owner=p+1;}struct vm_display_info info={VG_WIDTH,VG_HEIGHT,VG_WIDTH*4,VM_PIX_XRGB8888};user_copy(p,a,&info,sizeof(info),1);return 0;}
++    if(op==VM_SYS_DISPLAY_OPEN){if(user_check(p,a,sizeof(struct vm_display_info),1))return -14;if(display_owner&&display_owner!=p+1)return -16;if(!display_owner){if(graphics.present_stage||graphics.pending)return -11;graphics.present_ack=0;graphics.dirty=vg_full();graphics.transfer_bytes=graphics.transfer_frames=0;memset(framebuffer,0,sizeof(framebuffer));input_events.head=input_events.count=0;display_owner=p+1;}struct vm_display_info info={VG_WIDTH,VG_HEIGHT,VG_WIDTH*4,VM_PIX_XRGB8888};user_copy(p,a,&info,sizeof(info),1);return 0;}
+     if(display_owner!=p+1)return -13;
+-    if(op==VM_SYS_DISPLAY_CLOSE){display_release(p);return 0;}
++    if(op==VM_SYS_DISPLAY_CLOSE){puts("[GPU] partial present frames=");dec((unsigned)graphics.transfer_frames);puts(" transferred KiB=");dec((unsigned)(graphics.transfer_bytes/1024));puts("\n");display_release(p);return 0;}
+     if(op==VM_SYS_DISPLAY_PRESENT)return vg_present(&graphics);
+     if(op==VM_SYS_INPUT_INFO){if(user_check(p,a,sizeof(struct vm_input_info),1))return -14;struct vm_input_info info={0,input_events.dropped};for(unsigned i=0;i<2;i++)if(input_devices[i].dma&&!input_devices[i].failed)info.devices++;user_copy(p,a,&info,sizeof(info),1);return 0;}
+     if(op==VM_SYS_INPUT_READ){if(user_check(p,a,sizeof(struct vm_input_event),1))return -14;struct vm_input_event e;int rc=vi_get(&input_events,&e);if(!rc)user_copy(p,a,&e,sizeof(e),1);return rc;}
+     if(op==VM_SYS_DISPLAY_BLIT){if(graphics.present_stage||graphics.pending||graphics.present_ack)return -11;struct vm_display_blit r;if(user_check(p,a,sizeof(r),0))return -14;user_copy(p,a,&r,sizeof(r),0);if(!vg_blit_valid(&r)||((uint64_t)r.width*r.height*4)>65536)return -22;
+         for(unsigned y=0;y<r.height;y++)if(user_check(p,r.pixels+(uint64_t)y*r.stride,r.width*4,0))return -14;
+-        for(unsigned y=0;y<r.height;y++)user_copy(p,r.pixels+(uint64_t)y*r.stride,&framebuffer[(r.y+y)*VG_WIDTH+r.x],r.width*4,0);return 0;}
++        for(unsigned y=0;y<r.height;y++)display_copy_row(p,r.pixels+(uint64_t)y*r.stride,&framebuffer[(r.y+y)*VG_WIDTH+r.x],r.width*4);vg_damage(&graphics,(struct vg_rect){r.x,r.y,r.width,r.height});return 0;}
+     return -38;
+ }
+ static enum vm_state user_svc(unsigned i,uint64_t tick){
+--- a/native/services-qemu/virtio-gpu.h
++++ b/native/services-qemu/virtio-gpu.h
+@@ -7,7 +7,7 @@
+ struct vg_used {uint16_t flags,idx;struct vused_elem ring[2];uint16_t event;};
+ struct vg_queue {struct vdesc desc[2] __attribute__((aligned(16)));volatile struct vg_avail avail;volatile struct vg_used used;};
+ struct vg_dma {struct vg_queue ctrl,cursor;uint8_t request[64] __attribute__((aligned(8)));struct vg_header response;};
+-struct vg_device {struct vk_dma_region region;struct vg_dma *dma;uintptr_t base;uint64_t frequency,started,fence;uint16_t completed;unsigned pending,failed,ready,present_stage,present_ack;};
++struct vg_device {struct vk_dma_region region;struct vg_dma *dma;uintptr_t base;uint64_t frequency,started,fence;uint16_t completed;unsigned pending,failed,ready,present_stage,present_ack;struct vg_rect dirty,inflight;uint64_t transfer_bytes,transfer_frames;};
+ static inline int vg_queue_config(struct vg_device *g,struct vg_queue *q,unsigned index){uint64_t d,a,u;if(vk_dma_translate(&g->region,q->desc,sizeof(q->desc),&d)||vk_dma_translate(&g->region,&q->avail,sizeof(q->avail),&a)||vk_dma_translate(&g->region,&q->used,sizeof(q->used),&u))return -22;q->avail.flags=1;return vmmio_config_queue(g->base,index,2,d,a,u);}
+ static inline void vg_fail(struct vg_device *g){g->failed=1;vmmio_failed(g->base);}
+ static inline int vg_submit(struct vg_device *g,const void *request,unsigned size){if(!g->dma||g->failed)return -5;if(g->pending)return -11;if(size<sizeof(struct vg_header)||size>sizeof(g->dma->request))return -22;struct vg_dma *d=g->dma;struct vg_queue *q=&d->ctrl;for(unsigned i=0;i<size;i++)d->request[i]=((const uint8_t*)request)[i];struct vg_header *h=(struct vg_header*)d->request;h->flags=VG_FLAG_FENCE;h->fence=++g->fence;d->response=(struct vg_header){0};uint64_t req,resp;if(vk_dma_translate(&g->region,d->request,size,&req)||vk_dma_translate(&g->region,&d->response,sizeof(d->response),&resp))return -22;
+@@ -22,8 +22,14 @@
+  bad:vg_fail(g);if(!vmmio_reset(base)){vk_dma_free(pool,&g->region);g->dma=0;}return r;}
+ /* Present is an asynchronous transfer followed by a resource flush. The
+  * framebuffer may not be changed until the transfer/flush fence is retired. */
+-static inline int vg_start_present(struct vg_device *g){if(!g->ready||g->failed)return -19;if(g->pending||g->present_stage)return -11;struct vg_transfer t={.h=vg_hdr(VG_TRANSFER),.rect=vg_full(),.resource=VG_RESOURCE};int r=vg_submit(g,&t,sizeof(t));if(!r){g->present_stage=1;g->present_ack=0;}return r;}
+-static inline void vg_service(struct vg_device *g){if(!g->present_stage||g->failed)return;int r=vg_poll(g);if(r)return;if(g->present_stage==1){struct vg_flush f={.h=vg_hdr(VG_FLUSH),.rect=vg_full(),.resource=VG_RESOURCE};if(vg_submit(g,&f,sizeof(f))){vg_fail(g);return;}g->present_stage=2;}else{g->present_stage=0;g->present_ack=1;}}
+-static inline int vg_present(struct vg_device *g){if(!g->ready||g->failed)return -5;vg_service(g);if(g->failed)return -5;if(g->present_ack){g->present_ack=0;return 0;}if(g->present_stage)return -11;int r=vg_start_present(g);return r?r:-11;}
++static inline void vg_damage(struct vg_device *g,struct vg_rect r){g->dirty=vg_union(g->dirty,r);}
++static inline int vg_start_present(struct vg_device *g){
++ if(!g->ready||g->failed)return -19;if(g->pending||g->present_stage)return -11;
++ if(!vg_rect_valid(g->dirty))return 0;
++ struct vg_transfer t=vg_transfer_rect(g->dirty);int r=vg_submit(g,&t,sizeof(t));
++ if(!r){g->inflight=g->dirty;g->dirty=(struct vg_rect){0};g->present_stage=1;g->present_ack=0;g->transfer_bytes+=vg_rect_bytes(g->inflight);g->transfer_frames++;}return r;
++}
++static inline void vg_service(struct vg_device *g){if(!g->present_stage||g->failed)return;int r=vg_poll(g);if(r)return;if(g->present_stage==1){struct vg_flush f=vg_flush_rect(g->inflight);if(vg_submit(g,&f,sizeof(f))){vg_fail(g);return;}g->present_stage=2;}else{g->present_stage=0;g->present_ack=1;g->inflight=(struct vg_rect){0};}}
++static inline int vg_present(struct vg_device *g){if(!g->ready||g->failed)return -5;vg_service(g);if(g->failed)return -5;if(g->present_ack){g->present_ack=0;return 0;}if(g->present_stage)return -11;if(!vg_rect_valid(g->dirty))return 0;int r=vg_start_present(g);return r?r:-11;}
+ static inline int vg_shutdown(struct vg_device *g,struct vk_dma_pool *pool){if(!g->dma)return 0;if(vmmio_reset(g->base))return -5;g->ready=0;g->dma=0;return vk_dma_free(pool,&g->region);}
+ #endif
+--- a/native/services-qemu/apps/desktop-demo.c
++++ b/native/services-qemu/apps/desktop-demo.c
+@@ -1,11 +1,11 @@
+ #include "vibe/libc.h"
+ #include "vibe/ui.h"
+ #define SURFACE_ADDR (VM_ANON_BASE+32u*VM_ANON_PAGE_BYTES)
+-#define TILE 24u
++#define TILE 8u
+ static void check(int ok,unsigned step){if(!ok){vibe_printf("[DESKTOP] FAIL step %u errno %d\n",step,vibe_errno);vibe_exit(1);}}
+ static void paint(struct vm_display_info *d,struct vui_surface *tile,struct vui_surface windows[2],struct vui_wm *wm,int mx,int my){
+  for(unsigned y=0;y<d->height;y+=TILE){unsigned n=d->height-y;if(n>TILE)n=TILE;tile->height=n;
+-  for(unsigned j=0;j<n;j++){unsigned k=y+j;uint32_t color=0xff000000u|((15+k/6)<<16)|((31+k/6)<<8)|(63+k/4);vui_fill(tile,(struct vui_rect){0,(int)j,(int)d->width,1},color);}
++  for(unsigned j=0;j<n;j++){unsigned k=y+j;uint32_t color=0xff000000u|((15+k/12)<<16)|((31+k/12)<<8)|(63+k/8);vui_fill(tile,(struct vui_rect){0,(int)j,(int)d->width,1},color);}
+   vui_fill(tile,(struct vui_rect){0,-(int)y,(int)d->width,25},0xff182638);vui_fill(tile,(struct vui_rect){12,6-(int)y,65,13},0xff4c80ba);
+   for(unsigned i=0;i<wm->count;i++){struct vui_window *w=&wm->windows[i];struct vui_surface *s=&windows[w->id-1];int x=w->rect.x,wy=w->rect.y-(int)y;vui_fill(tile,(struct vui_rect){x+4,wy+5,w->rect.w,w->rect.h},0xff172335);vui_blend(tile,s,x,wy,255);}
+   vui_fill(tile,(struct vui_rect){(int)d->width/2-85,(int)d->height-44-(int)y,170,34},0xff263e59);for(int i=0;i<5;i++)vui_fill(tile,(struct vui_rect){(int)d->width/2-73+i*30,(int)d->height-38-(int)y,22,22},0xff79a3d8-(uint32_t)(i*0x00090903));
+@@ -14,10 +14,10 @@
+  }
+  int r=-1;for(unsigned tries=0;tries<300;tries++){r=vibe_display_present();if(!r)break;check(vibe_errno==11,12);vibe_nanosleep(10000000);}check(!r,13);
+ }
+-int main(int argc,char **argv,char **envp){(void)envp;int once=argc>1&&!strcmp(argv[1],"--once");struct vm_display_info d;check(!vibe_display_open(&d)&&d.width==640&&d.height==480&&d.format==VM_PIX_XRGB8888,1);struct vm_input_info input;check(!vibe_input_info(&input),2);if(once)check(input.devices==2,3);
++int main(int argc,char **argv,char **envp){(void)envp;int once=argc>1&&!strcmp(argv[1],"--once");struct vm_display_info d;check(!vibe_display_open(&d)&&d.width==1920&&d.height==1080&&d.format==VM_PIX_XRGB8888,1);struct vm_input_info input;check(!vibe_input_info(&input),2);if(once)check(input.devices==2,3);
+  uint32_t *shared=vibe_map_any(8*4096);check(shared!=0,4);for(unsigned i=0;i<128*64;i++)shared[i]=0;char *args[]={(char*)"/bin/surface-client",(char*)"paint",0};long child=vibe_spawn_suspended(args[0],args,0);check(child>0,5);struct vm_share sh={(uintptr_t)shared,SURFACE_ADDR,8*4096,VM_PROT_READ|VM_PROT_WRITE,0};check(!vibe_share_child(child,&sh)&&!vibe_child_control(child,VM_CHILD_RESUME)&&vibe_wait(child)==0&&shared[0]==0xff284f7a,6);
+  uint32_t *window=vibe_malloc(160*100*4),*pixels=vibe_malloc(d.width*TILE*4);check(window&&pixels,7);struct vui_surface windows[2]={{shared,128,64,128},{window,160,100,160}},tile={pixels,d.width,TILE,d.width};vui_fill(&windows[1],(struct vui_rect){0,0,160,100},0xfff5f6f7);vui_fill(&windows[1],(struct vui_rect){0,0,160,16},0xff3d6c93);for(int i=0;i<4;i++){vui_fill(&windows[1],(struct vui_rect){8,24+i*16,12,10},0xffdba957);vui_fill(&windows[1],(struct vui_rect){28,26+i*16,105-i*10,5},0xff92a7b9);}
+- struct vui_wm wm={0};check(!vui_wm_add(&wm,1,(struct vui_rect){120,85,128,64})&&!vui_wm_add(&wm,2,(struct vui_rect){205,120,160,100}),8);int mx=320,my=240,drag=0,offx=0,offy=0;paint(&d,&tile,windows,&wm,mx,my);vibe_printf("[DESKTOP] PASS shared client surface, userspace compositor and VirtIO GPU present; input devices=%u\n",input.devices);
++ struct vui_wm wm={0};check(!vui_wm_add(&wm,1,(struct vui_rect){120,85,128,64})&&!vui_wm_add(&wm,2,(struct vui_rect){205,120,160,100}),8);int mx=(int)d.width/2,my=(int)d.height/2,drag=0,offx=0,offy=0;paint(&d,&tile,windows,&wm,mx,my);vibe_printf("[DESKTOP] PASS shared client surface, userspace compositor and VirtIO GPU present; input devices=%u\n",input.devices);
+  if(!once){vibe_printf("Desktop demo: move mouse, drag windows, ESC exits\n");for(;;){struct vm_input_event e;int dirty=0,quit=0;while(!vibe_input_read(&e)){if(e.type==VM_EV_KEY&&e.code==1&&e.value==1){quit=1;break;}if(e.type==VM_EV_REL){if(e.code==0){int64_t n=(int64_t)mx+e.value;mx=n<0?0:n>=d.width?(int)d.width-1:(int)n;}else if(e.code==1){int64_t n=(int64_t)my+e.value;my=n<0?0:n>=d.height?(int)d.height-1:(int)n;}if(mx<0)mx=0;if(mx>=(int)d.width)mx=(int)d.width-1;if(my<0)my=0;if(my>=(int)d.height)my=(int)d.height-1;dirty=1;}if(e.type==VM_EV_KEY&&e.code==272){if(e.value){uint32_t id=vui_wm_hit(&wm,mx,my);if(id){vui_wm_focus(&wm,id);struct vui_rect r=wm.windows[wm.count-1].rect;drag=(int)id;offx=mx-r.x;offy=my-r.y;dirty=1;}}else drag=0;}if(drag&&dirty)vui_wm_move(&wm,(uint32_t)drag,mx-offx,my-offy);}if(quit)break;if(dirty)paint(&d,&tile,windows,&wm,mx,my);vibe_nanosleep(20000000);}}
+  vibe_free(window);vibe_free(pixels);check(!vibe_unmap(shared,8*4096)&&!vibe_display_close(),9);return 0;
+ }
+--- a/native/services-qemu/ui-test.c
++++ b/native/services-qemu/ui-test.c
+@@ -8,7 +8,7 @@
+  uint32_t pixels[48],src[9];for(unsigned i=0;i<48;i++)pixels[i]=0x12345678;struct vui_surface d={pixels+1,6,6,7},s={src,3,3,3};assert(!vui_fill(&d,(struct vui_rect){-3,-2,99,99},0xff000000));for(unsigned y=0;y<6;y++){for(unsigned x=0;x<6;x++)assert(pixels[1+y*7+x]==0xff000000);assert(pixels[1+y*7+6]==0x12345678);}assert(pixels[0]==0x12345678);
+  for(unsigned i=0;i<9;i++)src[i]=0x80ff0000;assert(!vui_blend(&d,&s,-1,-1,255)&&pixels[1]==0xff800000&&pixels[1+2*7]==0xff000000);assert(!vui_blend(&d,&s,INT32_MAX,INT32_MIN,255));assert(vui_blend(&d,&s,0,0,256)==-1);
+  struct vui_wm wm={0};assert(!vui_wm_add(&wm,1,(struct vui_rect){0,0,20,20})&&!vui_wm_add(&wm,2,(struct vui_rect){10,10,20,20}));assert(vui_wm_hit(&wm,15,15)==2&&!vui_wm_focus(&wm,1)&&vui_wm_hit(&wm,15,15)==1);assert(!vui_wm_move(&wm,1,-20,-20)&&vui_wm_hit(&wm,15,15)==2&&!vui_wm_remove(&wm,2)&&wm.focus==1&&vui_wm_hit(&wm,15,15)==0);assert(vui_wm_remove(&wm,2)==-1);
+- struct vm_display_blit r={.x=1,.y=2,.width=639,.height=478,.stride=2560,.pixels=0x80040000};assert(vg_blit_valid(&r));r.width=640;assert(!vg_blit_valid(&r));r.width=639;r.pixels=UINT64_MAX-8;assert(!vg_blit_valid(&r));r.pixels=1;r.stride=4;assert(!vg_blit_valid(&r));
++ struct vm_display_blit r={.x=1,.y=2,.width=VG_WIDTH-1,.height=VG_HEIGHT-2,.stride=VG_WIDTH*4,.pixels=0x80040000};assert(vg_blit_valid(&r));r.width=VG_WIDTH;assert(!vg_blit_valid(&r));r.width=VG_WIDTH-1;r.pixels=UINT64_MAX-8;assert(!vg_blit_valid(&r));r.pixels=1;r.stride=4;assert(!vg_blit_valid(&r));
+  struct vi_events q={0};struct vm_input_event e;for(unsigned k=0;k<20000;k++){assert(!vi_put(&q,(struct vm_input_event){VM_EV_KEY,30,(int32_t)k})&&!vi_get(&q,&e)&&e.value==(int32_t)k);}for(unsigned k=0;k<VI_RING;k++)assert(!vi_put(&q,(struct vm_input_event){VM_EV_REL,0,(int32_t)k}));assert(vi_put(&q,(struct vm_input_event){VM_EV_KEY,30,1})==-28&&q.dropped==1);for(unsigned k=0;k<VI_RING;k++)assert(!vi_get(&q,&e)&&e.value==(int32_t)k);assert(vi_get(&q,&e)==-11);
+  puts("[UI] PASS clipping/alpha, WM focus and hit-test, GPU bounds, 20000 input events and overflow");return 0;
+ }
+--- a/native/services-qemu/qemu-test.py
++++ b/native/services-qemu/qemu-test.py
+@@ -80,7 +80,7 @@
+                 b'[SANDBOX] PASS irreversible capability drop, disk mutation denial and child inheritance',
+                 b'[NET] PASS native VirtIO Net UDP loopback through host echo (3 datagrams)',
+                 b'[DESKTOP] PASS shared client surface, userspace compositor and VirtIO GPU present; input devices=2',
+-                b'[DISPLAY] VirtIO GPU scanout 640x480 XRGB8888',b'[INPUT] VirtIO input online',
++                b'[DISPLAY] VirtIO GPU scanout 1920x1080 XRGB8888',b'[INPUT] VirtIO input online',
+             ],extra=['-netdev','user,id=vn0','-device','virtio-net-device,netdev=vn0','-device','virtio-gpu-device','-device','virtio-keyboard-device','-device','virtio-mouse-device'])
+         finally:
+             stop.set();thread.join(timeout=2)

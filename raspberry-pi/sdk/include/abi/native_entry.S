@@ -1,0 +1,158 @@
+/* Native EL0 trap bridge. Kernel stack and ABI callee-saved state are separate from user SP. */
+.section .text
+.balign 16
+.global native_enter
+.type native_enter,%function
+native_enter:
+    sub sp,sp,#256
+    stp x19,x20,[sp,#0]
+    stp x21,x22,[sp,#16]
+    stp x23,x24,[sp,#32]
+    stp x25,x26,[sp,#48]
+    stp x27,x28,[sp,#64]
+    stp x29,x30,[sp,#80]
+    stp q8,q9,[sp,#96]
+    stp q10,q11,[sp,#128]
+    stp q12,q13,[sp,#160]
+    stp q14,q15,[sp,#192]
+    mrs x1,fpcr
+    mrs x2,fpsr
+    stp x1,x2,[sp,#224]
+    str x0,[sp,#240]
+    str x18,[sp,#248]
+    ldr x1,[x0,#248]
+    msr sp_el0,x1
+    ldr x1,[x0,#256]
+    msr elr_el1,x1
+    ldr x1,[x0,#264]
+    msr spsr_el1,x1
+    ldr x1,[x0,#272]
+    msr fpcr,x1
+    ldr x1,[x0,#280]
+    msr fpsr,x1
+    ldr x1,[x0,#800]
+    msr tpidr_el0,x1
+    add x1,x0,#288
+    ldp q0,q1,[x1,#0]
+    ldp q2,q3,[x1,#32]
+    ldp q4,q5,[x1,#64]
+    ldp q6,q7,[x1,#96]
+    ldp q8,q9,[x1,#128]
+    ldp q10,q11,[x1,#160]
+    ldp q12,q13,[x1,#192]
+    ldp q14,q15,[x1,#224]
+    ldp q16,q17,[x1,#256]
+    ldp q18,q19,[x1,#288]
+    ldp q20,q21,[x1,#320]
+    ldp q22,q23,[x1,#352]
+    ldp q24,q25,[x1,#384]
+    ldp q26,q27,[x1,#416]
+    ldp q28,q29,[x1,#448]
+    ldp q30,q31,[x1,#480]
+    ldp x2,x3,[x0,#16]
+    ldp x4,x5,[x0,#32]
+    ldp x6,x7,[x0,#48]
+    ldp x8,x9,[x0,#64]
+    ldp x10,x11,[x0,#80]
+    ldp x12,x13,[x0,#96]
+    ldp x14,x15,[x0,#112]
+    ldp x16,x17,[x0,#128]
+    ldp x18,x19,[x0,#144]
+    ldp x20,x21,[x0,#160]
+    ldp x22,x23,[x0,#176]
+    ldp x24,x25,[x0,#192]
+    ldp x26,x27,[x0,#208]
+    ldp x28,x29,[x0,#224]
+    ldr x30,[x0,#240]
+    ldp x0,x1,[x0]
+    eret
+.size native_enter,.-native_enter
+.global native_trap_sync
+native_trap_sync:
+    stp x0,x1,[sp,#-16]!
+    mov x0,#1
+    b .Ltrap
+.global native_trap_irq
+native_trap_irq:
+    stp x0,x1,[sp,#-16]!
+    mov x0,#2
+    b .Ltrap
+.Ltrap:
+    sub sp,sp,#816
+    stp x2,x3,[sp,#16]
+    stp x4,x5,[sp,#32]
+    stp x6,x7,[sp,#48]
+    stp x8,x9,[sp,#64]
+    stp x10,x11,[sp,#80]
+    stp x12,x13,[sp,#96]
+    stp x14,x15,[sp,#112]
+    stp x16,x17,[sp,#128]
+    stp x18,x19,[sp,#144]
+    stp x20,x21,[sp,#160]
+    stp x22,x23,[sp,#176]
+    stp x24,x25,[sp,#192]
+    stp x26,x27,[sp,#208]
+    stp x28,x29,[sp,#224]
+    str x30,[sp,#240]
+    mov x9,x0
+    add x1,sp,#816
+    ldp x2,x3,[x1]
+    stp x2,x3,[sp]
+    mrs x1,sp_el0
+    str x1,[sp,#248]
+    mrs x1,elr_el1
+    str x1,[sp,#256]
+    mrs x1,spsr_el1
+    str x1,[sp,#264]
+    mrs x1,fpcr
+    str x1,[sp,#272]
+    mrs x1,fpsr
+    str x1,[sp,#280]
+    mrs x1,tpidr_el0
+    str x1,[sp,#800]
+    str xzr,[sp,#808]
+    add x1,sp,#288
+    stp q0,q1,[x1,#0]
+    stp q2,q3,[x1,#32]
+    stp q4,q5,[x1,#64]
+    stp q6,q7,[x1,#96]
+    stp q8,q9,[x1,#128]
+    stp q10,q11,[x1,#160]
+    stp q12,q13,[x1,#192]
+    stp q14,q15,[x1,#224]
+    stp q16,q17,[x1,#256]
+    stp q18,q19,[x1,#288]
+    stp q20,q21,[x1,#320]
+    stp q22,q23,[x1,#352]
+    stp q24,q25,[x1,#384]
+    stp q26,q27,[x1,#416]
+    stp q28,q29,[x1,#448]
+    stp q30,q31,[x1,#480]
+    clrex
+    add x10,sp,#832
+    ldr x0,[x10,#240]
+    mov x1,sp
+    mov x2,#51
+.Lcopy:
+    ldp x3,x4,[x1],#16
+    stp x3,x4,[x0],#16
+    subs x2,x2,#1
+    b.ne .Lcopy
+    mov sp,x10
+    ldp x1,x2,[sp,#224]
+    msr fpcr,x1
+    msr fpsr,x2
+    ldp q8,q9,[sp,#96]
+    ldp q10,q11,[sp,#128]
+    ldp q12,q13,[sp,#160]
+    ldp q14,q15,[sp,#192]
+    ldp x19,x20,[sp,#0]
+    ldp x21,x22,[sp,#16]
+    ldp x23,x24,[sp,#32]
+    ldp x25,x26,[sp,#48]
+    ldp x27,x28,[sp,#64]
+    ldp x29,x30,[sp,#80]
+    ldr x18,[sp,#248]
+    mov x0,x9
+    add sp,sp,#256
+    ret

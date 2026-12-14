@@ -1,0 +1,2 @@
+VibeMach Native
+EXT4 streamed 64-bit file offsets and journaled range updates.
