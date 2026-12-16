@@ -1,84 +1,33 @@
 # VibeMach
 
-**A small, native ARM64 operating system for QEMU and Raspberry Pi Zero 2 W.**
+**A small, native ARM64 operating system for Raspberry Pi Zero 2 W and QEMU.**
 
-VibeMach is an experimental hobby OS, not a Linux distribution. It has a custom ARM64 kernel/runtime, a lightweight desktop inspired by KDE Plasma, native applications, filesystem and device drivers. Mach/Darwin are architectural inspiration; no claim of XNU or macOS compatibility is made.
+VibeMach is an experimental hobby OS, not a Linux distribution. It has a custom ARM64 kernel/runtime, a lightweight desktop and native applications. Mach/Darwin provide architectural inspiration, not XNU or macOS compatibility.
 
-## Current checkpoints
+## Latest release — VibeMach 0.4.8
 
-| Target | Version | Status |
-| --- | --- | --- |
-| QEMU ARM64 `virt` | Native kernel 0.16.0 + desktop 0.3 | Core regression and interactive storage tested; Full HD desktop and partial VirtIO GPU transfers |
-| Raspberry Pi Zero 2 W | 0.2.2 | Single-core Pi runtime; Full HD desktop, MMU/cache, USB HID, FAT32, BCM43436 Wi-Fi, WPA2, DHCP and read-only SSH tested by the project owner on physical hardware |
+[Download VibeMach 0.4.8 — Raspberry Pi Zero 2 W](https://github.com/adrgu372/VibeMach/releases/tag/v0.4.8)
 
-The Pi checkpoint is **not** yet the QEMU kernel's complete SMP/VM/process-isolation port. V3D hardware test support is separate from the CPU-rendered desktop. SSH is an experimental, key-only diagnostic server; use only on an isolated trusted LAN. Do not expose it to the Internet. Window dragging, USB reconnects, and full graphics acceleration remain open work.
+- Full HD desktop and local HDMI console.
+- HDMI audio and experimental VideoCore IV/V3D graphics.
+- SDIO Wi-Fi, WPA2, DHCP and embedded matching radio firmware.
+- Improved USB mouse responsiveness; fixed ghost scrolling in VibeFiles and audio volume controls.
+- Native Unix tools: Dash, GNU Make, ncurses, Nano, TinyCC, VPKG and VibeStudio.
 
-The release includes the previously hardware-tested Pi binary as a fallback and a newly compiled build with the VibeMach name. The latter was not run on the Pi in the packaging environment. See [validation](docs/VALIDATION.md).
+### Install on Raspberry Pi Zero 2 W
 
-## Quick start: QEMU
+Download the `.img.xz` asset from Releases, then choose **Use custom** in Raspberry Pi Imager and select a spare microSD card. Flashing erases the selected card. The compressed image expands to 256 MiB.
 
-Download `VibeMach-QEMU-0.16.0.zip` from Releases. On Debian/Ubuntu/Mint:
+For a working 0.4.7 installation, use the smaller kernel-only patch instead. Back up the original kernel and retain your configuration and data.
 
-```sh
-sudo apt install qemu-system-arm qemu-system-gui python3 unzip
-unzip VibeMach-QEMU-0.16.0.zip
-cd VibeMach-QEMU-0.16.0
-bash run.sh
-```
+### Source and build
 
-At `vm>` enter `run /disk/bin/desktop`. The EXT4 image already contains the native desktop ELF. It is persistent; back it up before experimenting. Esc leaves the desktop, then `exit` shuts down. `Ctrl+Alt+G` releases the mouse in GTK QEMU.
+The complete 0.4.8 source kit is the [source archive](VibeMach-Raspberry-Pi-Zero-2-W-0.4.8-Source.zip) committed to this repository and attached to the release. Extract it and follow its README and build/test scripts. It contains the common native runtime and Raspberry Pi port, desktop, Unix development tools and independent firmware notices.
 
-The full original 0.16.0 regression package is also provided as `VibeMach-QEMU-core-0.16.0.zip`, with all prebuilt test disks. Unpack it in a separate directory and use `bash native/services-qemu/run-prebuilt.sh`.
+See [release notes](RELEASE-NOTES.md) and [SHA-256 checksums](SHA256SUMS).
 
-## Quick start: Raspberry Pi Zero 2 W
+The original root-level `qemu/`, `raspberry-pi/`, `legacy/`, `docs/` and `tools/` directories are preserved as the earlier public checkpoint (QEMU 0.16.0 and Pi 0.2.2); they are **not** the 0.4.8 build tree. Existing tags and Git history are retained. The earlier root-level documentation can also be found in Git history.
 
-Download `VibeMach-RPi-Zero2W-0.2.2.zip` from Releases. This contains the native boot image, a known-good checkpoint and a clean SD-card image builder.
+### License and limitations
 
-```sh
-sudo apt install curl dosfstools mtools python3 unzip
-unzip VibeMach-RPi-Zero2W-0.2.2.zip
-cd VibeMach-RPi-Zero2W-0.2.2
-bash build-sd.sh
-```
-
-The builder downloads the board boot firmware and BCM43436 radio firmware from their respective upstream repositories, then creates `VibeMach-Zero2W-SD.img` (129 MiB). **It never writes to a physical device.** Write the resulting complete image to a spare microSD card using GNOME Disks or Raspberry Pi Imager's custom-image option. This erases the selected card. See the release README for the `--tested` fallback and SSH setup.
-
-For an existing VibeMach/VibePi card, replace only `vibepi8.img` (after backup); preserve `config.txt`, Wi-Fi firmware, documents and locally generated SSH host identity. Existing Full HD configuration is required. The historical boot filename is kept for compatibility.
-
-## Source tree and builds
-
-| Directory | Contents |
-| --- | --- |
-| `qemu/native/services-qemu/` | Native kernel, storage, IPC, VM, SMP, VirtIO and regression tests |
-| `qemu/sdk/` | Native ARM64 application SDK and runtime |
-| `qemu/VibeDesktopKDE/` | Full HD compositor, window manager, desktop applications, kernel overlay and tests |
-| `qemu/VibeNote/` | Standalone native editor, original source and tests |
-| `raspberry-pi/` | Zero 2 W boot/runtime, SDHOST/FAT32, DWC2 USB, CYW43 SDIO/WLAN, V3D tests, compositor, SSH/RNG |
-| `legacy/VibeOS-original/` | Original VibeOS source snapshot and its third-party sources, with attribution and original licenses |
-| `tools/` | Release/SD-image utilities |
-
-```sh
-# QEMU base (see qemu/README.md for cross-toolchain and full tests)
-cd qemu
-make TARGET=qemu
-bash VibeDesktopKDE/rebuild.sh
-bash VibeDesktopKDE/test-host.sh
-cd ../raspberry-pi
-bash build.sh
-bash test-host.sh
-```
-
-QEMU's desktop overlay builds against the included 0.16.0 SDK and initramfs. The checked-in `qemu/prebuilt/v0.16.0/` is a small build subset; the separate core release ZIP contains the full regression assets. The two targets deliberately use different runtimes today.
-
-## License and credits
-
-VibeMach's own code and modifications are released under **GNU GPL version 3 only (GPL-3.0-only)**. See [LICENSE](LICENSE) and [NOTICE](NOTICE.md). VibeOS is the original MIT-licensed upstream project by Kaan Senol. Its copyright and license notices and those of independent dependencies are retained. External Raspberry Pi and wireless firmware are downloaded separately and are not relicensed under GPL-3.0.
-
-This is an experimental system, provided without warranty. Use disposable storage, keep backups, and expect incomplete drivers and APIs.
-
-To regenerate the standalone release ZIPs from the included binaries (Linux host):
-
-```sh
-sudo apt install build-essential libext2fs-dev e2fsprogs zip
-bash tools/build-release.sh
-```
+VibeMach's own code is [GPL-3.0-only](LICENSE). Original VibeOS (MIT, copyright Kaan Senol) and independently licensed components retain their notices. Firmware is distributed unmodified solely for its intended hardware under separate upstream licenses included in the 0.4.8 package. This is a hardware and Unix preview; full POSIX, OpenGL ES, Bluetooth and Linux compatibility are not claimed. Use backups and disposable media.
