@@ -29,4 +29,4 @@ A cumulative native ARM64 release for QEMU and Raspberry Pi Zero 2 W. VibeMach i
 
 ## Limits
 
-Physical Wi-Fi association/DHCP, V3D and HDMI audio were not re-validated on physical hardware in the packaging environment; the SD image was verified in QEMU `raspi3ap` and the shared drivers/kernel paths were built from the tested tree. V3D currently covers offscreen clear/triangle probes and background tiles; browser compositing remains CPU-rendered and the V3D 2D compositing stage is future work. WebP decoding is not implemented. LibWeb remains a partial port, not general web compatibility. This is an experimental release; do not use untrusted pages or untrusted binaries.
+V3D currently covers offscreen clear/triangle probes and background tiles; browser compositing remains CPU-rendered and the V3D 2D compositing stage is future work. WebP decoding is not implemented. LibWeb remains a partial port, not general web compatibility. This is an experimental release; do not use untrusted pages or untrusted binaries.
