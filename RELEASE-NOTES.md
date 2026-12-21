@@ -1,27 +1,32 @@
-# VibeMach 0.4.8 — Raspberry Pi Zero 2 W Hardware & Unix Preview
+# VibeMach 0.5.9 — QEMU & Raspberry Pi Zero 2 W
 
-A cumulative native ARM64 release for Raspberry Pi Zero 2 W. VibeMach is a hobby operating system with its own kernel and desktop, not a Linux distribution.
+A cumulative native ARM64 release for QEMU and Raspberry Pi Zero 2 W. VibeMach is a hobby operating system with its own kernel and desktop, not a Linux distribution.
 
-## What's new since the previous public checkpoint
+## Highlights
 
-- Full HD desktop (1920×1080 on compatible HDMI displays), local HDMI shell when exiting the desktop, USB keyboard and mouse through an OTG hub.
-- Native HDMI audio, volume controls, and experimental VideoCore IV/V3D acceleration.
-- CYW43 SDIO Wi-Fi, WPA2, DHCP and embedded BCM43436F firmware, NVRAM and regulatory CLM data; no external FAT filename dependency.
-- Reduced mouse latency after Wi-Fi association: asynchronous RSSI polling and bounded radio work between input/UI updates.
-- USB HID report-length fixes: no phantom wheel events from short or unverified reports. VibeFiles hover/scroll and volume-slider behavior corrected.
-- Unix developer preview: EXT4 storage, native POSIX/musl work, Dash, GNU Make, ncurses, Nano, TinyCC, VPKG and VibeStudio.
+- **VibeWeb**: native litehtml browser with libcurl/OpenSSL HTTPS (certificate and hostname verification in the tested CA/mismatch paths), PNG/JPEG/GIF/BMP and SVG subset, gradients, opacity/masks/compositing, forms, links, back/forward/reload, and a LibJS bridge over the litehtml DOM. Existing local LibWeb/LibJS pages remain available.
+- **VibeTerm**: full PTY terminal in the desktop with session and foreground process groups, stdin/stdout/stderr inheritance, job control, ANSI/VT100 colors/cursor/alternate screen/scrollback, resize, UTF-8 and terminal replies. Interactive `dash -i` works in the Pi image desktop terminal after PTY session inheritance was corrected; Nano and VibeAgent work in the same terminal.
+- **Notepad / VibeStudio**: removed the 8 KiB per-file limit; heap-backed dynamic buffers up to 4 MiB, efficient load/save, full UTF-8 editing and diacritics, and syntax highlighting for C/C++, Shell, Makefile and JSON.
+- **Unix coreutils**: `/bin/vibeutils` multi-call applets expose common commands in PATH; shell PATH resolution finds active VibePkg executables in `/disk/apps/NAME/active/...` and version directories, and the kernel installs `/bin/NAME` aliases at boot.
+- **VibeAgent 0.1.0**: native agent CLI source and VPKG included, with HTTPS verification, tool calls and Dash command execution.
+- **Raspberry Pi Zero 2 W**: complete 256 MiB SD image built from the 0.4.8 hardware driver tree with SDHOST read/write, EXT4/JBD2, mailbox framebuffer 1920×1080 page-flip/damage, HDMI console, USB HID, built-in CYW43 firmware/NVRAM/CLM, Wi-Fi/DHCP/DNS, hardware RNG, HDMI audio and V3D probe.
 
 ## Assets
 
-- **VibeMach-Raspberry-Pi-Zero-2-W-0.4.8.img.xz** — complete bootable microSD image (256 MiB uncompressed). Flash via Raspberry Pi Imager, "Use custom", on a spare card. Flashing erases the selected card.
-- **VibeMach-0.4.8-VibeFiles-HID-Fix.zip** — incremental kernel-only update for an existing 0.4.7 installation. Back up the old kernel first; preserve config, user data and firmware license.
-- **VibeMach-Raspberry-Pi-Zero-2-W-0.4.8-Source.zip** — cumulative source, reproducible build instructions, upstream sources, tests and firmware notices.
-- **SHA256SUMS** — verify downloaded assets with `sha256sum -c SHA256SUMS`.
+- **VibeMach-QEMU-0.5.9.zip** — runnable QEMU bundle: `developer-full` kernel and disks, launchers, VibeWeb browser/native binaries, fixtures, VibeAgent source/package and tests.
+- **VibeMach-Raspberry-Pi-Zero-2-W-0.5.9-Browser-VibeAgent-Terminal-Notepad.img.xz** — complete bootable microSD image (256 MiB uncompressed). Flash with Raspberry Pi Imager "Use custom" on a spare card.
+- **VibeMach-0.5.9-Source.zip** — cumulative source, build scripts, tests, vendor notices and sanitized VibeAgent source.
+- **SHA256SUMS.txt** — verify assets with `sha256sum -c SHA256SUMS.txt`.
 
-## Validation and limits
+## Validation
 
-The project maintainer confirmed Full HD, working HDMI audio and Wi-Fi, GPU self-tests, and subsequently confirmed the 0.4.8 mouse/UI fix on physical Pi Zero 2 W hardware. Host and QEMU regressions verified HID normalization, stable VibeFiles pane pixels across mouse movement, deferred Full HD boot and Wi-Fi initialization up to the emulator's unimplemented physical radio. The bundled SD image was generated from the same tested kernel; it has not been separately re-flashed on hardware in the packaging environment.
+- Host desktop/VT terminal tests: PASS, including interactive PTY ANSI/cursor/alternate-screen/UTF-8 scrollback, keys and clean exit; dynamic >8 KiB Notepad UTF-8 edit/save/reload and syntax rows; 165 bounded presents/blits.
+- Host PTY/termios and VibeUtils tests: PASS.
+- QEMU developer suite (`test-qemu-developer.py --skip-self-rebuild`): PASS, including streaming VibePkg build/install/launch through PATH.
+- QEMU Unix suite (`test-qemu-unix.py`): PASS, including Dash pipeline, GNU Make jobs, Nano save/readback and Ctrl-Z/jobs/bg/fg/Ctrl-C job control.
+- Extracted QEMU bundle `test-qemu-unix.py` and VibeWeb HTTP link/back browser check: PASS.
+- Raspberry Pi image `test-browser-image.py` (`raspi3ap`): PASS for default desktop, USB Ctrl+Alt+F1 console shortcut, interactive Dash input, Nano navigation/save/readback, chmod numeric/symbolic + EXT4 access checks, VibeAgent config/OpenSSL initialization with BCM2837 entropy, VibeWeb render and clean shutdown. Desktop terminal `dash -i` was also verified by QMP keyboard input and disk readback.
 
-This is an experimental preview, not full POSIX or Linux compatibility. OpenGL ES, Bluetooth, complete HID report-descriptor support and production-grade security are not promised. Wheel support may be disabled for unverified HID report formats. Vendor boot and radio firmware remain under their respective licenses and are intended only for the corresponding hardware.
+## Limits
 
-Project code: GPL-3.0-only; independent upstream components retain their own licenses. Use backups and disposable test storage.
+Physical Wi-Fi association/DHCP, V3D and HDMI audio were not re-validated on physical hardware in the packaging environment; the SD image was verified in QEMU `raspi3ap` and the shared drivers/kernel paths were built from the tested tree. V3D currently covers offscreen clear/triangle probes and background tiles; browser compositing remains CPU-rendered and the V3D 2D compositing stage is future work. WebP decoding is not implemented. LibWeb remains a partial port, not general web compatibility. This is an experimental release; do not use untrusted pages or untrusted binaries.
