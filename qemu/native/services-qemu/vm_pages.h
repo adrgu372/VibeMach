@@ -5,7 +5,9 @@
 #include "abi/vm_calls.h"
 
 #define VP_SIZE PM_PAGE_SIZE
-#define VP_SLOTS VM_ANON_PAGES
+#define VP_LEGACY_SLOTS VM_ANON_PAGES
+#define VP_NORMAL_SLOTS (VP_LEGACY_SLOTS+VM_ANON_EXT_PAGES)
+#define VP_SLOTS (VP_NORMAL_SLOTS+VM_GC_PAGES)
 #define VP_BASE VM_ANON_BASE
 #define VP_R VM_PROT_READ
 #define VP_W VM_PROT_WRITE
@@ -20,7 +22,7 @@ struct vp_pool {
 
 struct vp_slot {
     uint32_t frame;
-    unsigned char perm, cow, max_perm;
+    unsigned char perm, cow, max_perm, shared;
 }; /* frame 0 = not resident */
 
 /* Caller serializes these operations and the corresponding page tables. */
@@ -78,9 +80,31 @@ static inline void *vp_address(const struct vp_pool *p, unsigned frame) {
         p->refs[frame - 1] == VP_RESERVED) return 0;
     return (void *)(uintptr_t)(p->base + (uint64_t)(frame - 1) * VP_SIZE);
 }
+static inline uint64_t vp_va(unsigned slot){
+    if(slot>=VP_NORMAL_SLOTS)return VM_GC_BASE+(uint64_t)(slot-VP_NORMAL_SLOTS)*VP_SIZE;
+    return slot<VP_LEGACY_SLOTS?VP_BASE+(uint64_t)slot*VP_SIZE:VM_ANON_EXT_BASE+(uint64_t)(slot-VP_LEGACY_SLOTS)*VP_SIZE;
+}
 static inline int vp_range(uint64_t a,uint64_t len,unsigned *first,unsigned *count){
-    if(a<VP_BASE||a-VP_BASE>=VP_SLOTS*VP_SIZE||!len||a%VP_SIZE||len%VP_SIZE||len>VP_SLOTS*VP_SIZE-(a-VP_BASE))return -22;
-    *first=(unsigned)((a-VP_BASE)/VP_SIZE);*count=(unsigned)(len/VP_SIZE);return 0;
+    if(!len||a%VP_SIZE||len%VP_SIZE)return -22;
+    uint64_t base,bytes;unsigned start;
+    if(a>=VP_BASE&&a-VP_BASE<(uint64_t)VP_LEGACY_SLOTS*VP_SIZE){base=VP_BASE;bytes=(uint64_t)VP_LEGACY_SLOTS*VP_SIZE;start=0;}
+    else if(a>=VM_ANON_EXT_BASE&&a-VM_ANON_EXT_BASE<(uint64_t)VM_ANON_EXT_PAGES*VP_SIZE){base=VM_ANON_EXT_BASE;bytes=(uint64_t)VM_ANON_EXT_PAGES*VP_SIZE;start=VP_LEGACY_SLOTS;}
+#if VM_GC_PAGES
+    else if(a>=VM_GC_BASE&&a<VM_GC_END){base=VM_GC_BASE;bytes=VM_GC_END-base;start=VP_NORMAL_SLOTS;}
+#endif
+    else return -22;
+    if(len>bytes-(a-base))return -22;
+    *first=start+(unsigned)((a-base)/VP_SIZE);*count=(unsigned)(len/VP_SIZE);return 0;
+}
+/* First fit never crosses the hole between virtual windows. */
+static inline int vp_find_run(const struct vp_slot *slots,unsigned need,unsigned extended_first,unsigned *first){
+    if(!need||need>VM_ANON_EXT_PAGES)return -22;
+    for(unsigned pass=0;pass<2;pass++){
+        unsigned ext=!!extended_first ^ pass;
+        unsigned begin=ext?VP_LEGACY_SLOTS:0,end=ext?VP_NORMAL_SLOTS:VP_LEGACY_SLOTS,run=0;
+        for(unsigned j=begin;j<end;j++){run=slots[j].perm?0:run+1;if(run==need){*first=j+1-need;return 0;}}
+    }return -12;
 }
 static inline int vp_perm(uint64_t p){return p==VP_R||p==(VP_R|VP_W);}
+static inline int vp_map_perm(uint64_t p){return p==VM_PROT_NONE||vp_perm(p);}
 #endif

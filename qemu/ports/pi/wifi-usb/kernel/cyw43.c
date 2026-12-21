@@ -13,21 +13,9 @@
  */
 
 #include "cyw43.h"
-#include "string.h"
-
-#ifdef TARGET_PI
-
-#include "hal/hal.h"
+#include <string.h>
+#include "vm-pi-driver.h"
 #include "hal/pizero2w/sdio_arasan.h"
-#include "printf.h"
-#include "string.h"
-#include "memory.h"
-#include "fat32.h"
-#include "klog.h"
-#include "irq.h"
-#include "dhcp.h"
-
-extern int sdhost_is_active(void);
 
 /* --- Backplane addresses (4343x family) --- */
 #define CHIPCOMMON_BASE     0x18000000
@@ -111,9 +99,9 @@ extern int sdhost_is_active(void);
 #define ESCAN_RESULT_HDR_LEN 12
 #define SDPCM_MAX_FRAME_LEN 2048
 
-#define FW_PATH             "/firmware/brcmfmac43436-sdio.bin"
-#define NVRAM_PATH          "/firmware/brcmfmac43436-sdio.txt"
-#define CLM_PATH            "/firmware/brcmfmac43436-sdio.clm_blob"
+#define FW_PATH             "/boot/wifi/fw.bin"
+#define NVRAM_PATH          "/boot/wifi/nvram.txt"
+#define CLM_PATH            "/boot/wifi/clm.bin"
 
 /* --- Little/big endian helpers --- */
 
@@ -177,6 +165,21 @@ static uint8_t resp_buf[1600];
 static uint32_t resp_len;
 static uint32_t resp_status;
 static int resp_ready;
+
+/* Asynchronous, best-effort signal measurement. STATUS must never wait
+ * for a control transfer; the desktop asks for it every 250 ms. */
+#define RSSI_INTERVAL_US 2000000u
+#define RSSI_TIMEOUT_US  200000u
+#define RADIO_BUDGET_US  1500u
+static int32_t cached_rssi;
+static uint16_t rssi_id;
+static uint32_t rssi_started, rssi_attempt;
+static int rssi_pending;
+
+static void rssi_reset(void) {
+    cached_rssi=0; rssi_pending=0;
+    rssi_attempt=hal_get_time_us()-RSSI_INTERVAL_US;
+}
 
 /* RX frame ring (frames arriving while we wait for ioctls) */
 #define RX_RING 8
@@ -489,6 +492,16 @@ static int poll_one(void) {
         if (len < hdr_len + IOCTL_HDR_LEN) return -5;
         uint32_t flags = get_le32(rx_buf + hdr_len + 8);
         uint16_t id = flags >> 16;
+        if (rssi_pending && id == rssi_id) {
+            uint32_t status=get_le32(rx_buf+hdr_len+12);
+            if (!status && len>=hdr_len+IOCTL_HDR_LEN+4 &&
+                wifi_state==WIFI_STATE_CONNECTED) {
+                int32_t sample=(int32_t)get_le32(rx_buf+hdr_len+IOCTL_HDR_LEN);
+                if (sample<0 && sample>=-128) cached_rssi=sample;
+            }
+            rssi_pending=0;
+            return 0;
+        }
         if (id != ioctl_id) return -6;
         resp_status = get_le32(rx_buf + hdr_len + 12);
         resp_len = len - hdr_len - IOCTL_HDR_LEN;
@@ -519,8 +532,8 @@ static int poll_one(void) {
     return -9;
 }
 
-static void cyw43_poll(void) {
-    for (int i = 0; i < 64; i++) {
+static void cyw43_poll(unsigned budget) {
+    for (unsigned i = 0; i < budget; i++) {
         if (poll_one() == -1) break;
     }
 }
@@ -537,6 +550,29 @@ static int cyw43_wake(void) {
     int rc = wait_sdio_bit(SDIO_FN_BACKPLANE, F1_CHIPCLKCSR, CLK_HT_AVAIL, 100000);
     if (rc < 0) printf("[WIFI] wake timeout\n");
     return rc;
+}
+
+/* Transmit an already-prepared frame when the radio is awake and a
+ * credit is available. The background RSSI path never waits for credit. */
+static int sdpcm_send_ready(uint32_t channel, uint32_t len) {
+    uint32_t size=SDPCM_HDR_LEN+len;
+    if (size>sizeof(tx_buf)) return -1;
+    if (wlan_fc || last_credit==tx_seq) return -11;
+    put_le16(tx_buf, size);
+    put_le16(tx_buf + 2, ~size);
+    tx_buf[4] = tx_seq;
+    tx_buf[5] = channel;
+    tx_buf[6] = 0;
+    tx_buf[7] = SDPCM_HDR_LEN + (channel == 2 ? 2 : 0);
+    tx_buf[8] = 0;
+    tx_buf[9] = 0;
+    tx_buf[10] = 0;
+    tx_buf[11] = 0;
+    uint32_t padded = (size + 63) & ~63u;
+    memset(tx_buf + size, 0, padded - size);
+    if (sdio_cmd53_write(SDIO_FN_WLAN, 0, tx_buf, padded, 1, 0) < 0) return -1;
+    tx_seq++;
+    return 0;
 }
 
 static int sdpcm_send(uint32_t channel, uint32_t len) {
@@ -560,21 +596,38 @@ static int sdpcm_send(uint32_t channel, uint32_t len) {
         }
     }
 
-    put_le16(tx_buf, size);
-    put_le16(tx_buf + 2, ~size);
-    tx_buf[4] = tx_seq;
-    tx_buf[5] = channel;
-    tx_buf[6] = 0;
-    tx_buf[7] = SDPCM_HDR_LEN + (channel == 2 ? 2 : 0);
-    tx_buf[8] = 0;
-    tx_buf[9] = 0;
-    tx_buf[10] = 0;
-    tx_buf[11] = 0;
-    uint32_t padded = (size + 63) & ~63u;
-    memset(tx_buf + size, 0, padded - size);
-    if (sdio_cmd53_write(SDIO_FN_WLAN, 0, tx_buf, padded, 1, 0) < 0) return -1;
-    tx_seq++;
-    return 0;
+    return sdpcm_send_ready(channel,len);
+}
+
+/* No sleeping, repeated credit wait or response wait in the periodic path.
+ * Ordinary RX polling picks up the response and validates its transaction ID.
+ * Keep the existing wake/credit logic unchanged for normal/control traffic. */
+static void rssi_service(void) {
+    uint32_t t=hal_get_time_us();
+    if (wifi_state!=WIFI_STATE_CONNECTED) {
+        if (rssi_pending || cached_rssi) rssi_reset();
+        return;
+    }
+    if (rssi_pending) {
+        if (t-rssi_started<RSSI_TIMEOUT_US) return;
+        rssi_pending=0;
+    }
+    if (t-rssi_attempt<RSSI_INTERVAL_US) return;
+    if (wlan_fc || last_credit==tx_seq) return;
+    rssi_attempt=t;
+    int clock=sdio_cmd52_read(SDIO_FN_BACKPLANE,F1_CHIPCLKCSR);
+    if (clock<0 || !(clock&CLK_HT_AVAIL)) return;
+    rssi_id=++ioctl_id;
+    put_le32(tx_buf+12,WLC_GET_RSSI);
+    put_le32(tx_buf+16,4);
+    put_le32(tx_buf+20,(uint32_t)rssi_id<<16);
+    put_le32(tx_buf+24,0);
+    put_le32(tx_buf+28,0);
+    resp_ready=0;
+    if (sdpcm_send_ready(0,IOCTL_HDR_LEN+4)==0) {
+        rssi_started=hal_get_time_us();
+        rssi_pending=1;
+    }
 }
 
 /*
@@ -584,6 +637,14 @@ static int sdpcm_send(uint32_t channel, uint32_t len) {
 static int wl_ioctl(uint32_t cmd, int set, void *buf, uint32_t len, int inplace) {
     if (SDPCM_HDR_LEN + IOCTL_HDR_LEN + len > sizeof(tx_buf)) return -1;
 
+    /* Explicit control operations serialize with a pending RSSI request.
+     * The short wait is only possible during user-requested scan/join/etc.,
+     * never during STATUS, normal traffic or cursor updates. */
+    while (rssi_pending && hal_get_time_us()-rssi_started<RSSI_TIMEOUT_US) {
+        poll_one();
+        if (rssi_pending) sleep_ms(1);
+    }
+    rssi_pending=0;
     ioctl_id++;
     put_le32(tx_buf + 12, cmd);
     put_le32(tx_buf + 16, len);
@@ -661,8 +722,8 @@ static int ioctl_set_u32(uint32_t cmd, uint32_t val) {
 
 /* Convert key=value lines to a double-NUL-terminated table and append its token. */
 static uint8_t *nvram_build(const char *txt, uint32_t txt_len, uint32_t *out_len) {
-    uint8_t *buf = malloc(txt_len + 9);
-    if (!buf) return NULL;
+    static uint8_t buf[16 * 1024 + 9];
+    if (!txt_len || txt_len > 16 * 1024) return NULL;
     uint32_t pos = 0;
     uint32_t i = 0;
 
@@ -682,10 +743,7 @@ static uint8_t *nvram_build(const char *txt, uint32_t txt_len, uint32_t *out_len
         buf[pos++] = 0;
     }
 
-    if (pos == 0) {
-        free(buf);
-        return NULL;
-    }
+    if (!pos) return NULL;
     uint32_t padded = (pos + 1 + 3) & ~3u;
     memset(buf + pos, 0, padded - pos);
     uint32_t words = padded / 4;
@@ -696,7 +754,7 @@ static uint8_t *nvram_build(const char *txt, uint32_t txt_len, uint32_t *out_len
 
 /* --- CLM --- */
 
-static void clm_load(const uint8_t *clm, uint32_t clm_len) {
+static int clm_load(const uint8_t *clm, uint32_t clm_len) {
     const uint32_t chunk = 1536;
     for (uint32_t off = 0; off < clm_len; off += chunk) {
         uint32_t n = clm_len - off;
@@ -713,16 +771,18 @@ static void clm_load(const uint8_t *clm, uint32_t clm_len) {
         put_le32(p + 16, 0);
         memcpy(p + 20, clm + off, n);
         uint32_t len = (20 + n + 7) & ~7u;
+        memset(p + 20 + n, 0, len - 20 - n);
         if (wl_ioctl(WLC_SET_VAR, 1, NULL, len, 1) < 0) {
             printf("[WIFI] CLM chunk failed\n");
-            return;
+            return -1;
         }
     }
     uint32_t status = 1;
-    iovar_get("clmload_status", &status, 4);
-    if (status != 0) {
+    if (iovar_get("clmload_status", &status, 4) < 0 || status != 0) {
         printf("[WIFI] CLM load failed (status %u)\n", status);
+        return -1;
     }
+    return 0;
 }
 
 /* --- Firmware download + chip bringup --- */
@@ -757,8 +817,8 @@ static int chip_bringup(const uint8_t *fw, uint32_t fw_len,
     uint32_t chipid = bp_read32(CHIPCOMMON_BASE);
     printf("[WIFI] Chip ID: 0x%x (rev %u, raw 0x%x)\n",
            chipid & 0xFFFF, (chipid >> 16) & 0xF, chipid);
-    if ((chipid & 0xFFFF) != 43430 && (chipid & 0xFFFF) != 43439) {
-        printf("[WIFI] Chip ID read failed or unsupported chip\n");
+    if ((chipid & 0xffffu) != 43430 || ((chipid >> 16) & 15u) != 2u) {
+        printf("[WIFI] Refusing 43436 firmware on other chip revision\n");
         return -1;
     }
 
@@ -840,19 +900,13 @@ static int chip_bringup(const uint8_t *fw, uint32_t fw_len,
 }
 
 static int wifi_on(void) {
-    /* Country: ISO3166 code with rev 0 (brcmfmac fallback); rev -1 is BADARG */
-    static const char ccodes[3][3] = { "RO", "US", "XX" };
-    uint8_t *p = tx_buf + 28;
-    int cok = -1;
-    for (int i = 0; i < 3 && cok < 0; i++) {
-        memcpy(p, "country", 8);
-        memset(p + 8, 0, 12);
-        p[8] = ccodes[i][0]; p[9] = ccodes[i][1];
-        put_le32(p + 12, 0);
-        p[16] = ccodes[i][0]; p[17] = ccodes[i][1];
-        cok = wl_ioctl(WLC_SET_VAR, 1, NULL, 20, 1);
+    /* Same RO, rev 0 regulatory profile as the reference Pi build. */
+    uint8_t *country = tx_buf + 28;
+    memcpy(country,"country",8);memset(country+8,0,12);
+    country[8]='R';country[9]='O';country[16]='R';country[17]='O';
+    if(wl_ioctl(WLC_SET_VAR,1,NULL,20,1)<0){
+        printf("[WIFI] RO regulatory setup failed; radio not enabled\n");return -1;
     }
-    if (cok < 0) printf("[WIFI] country set failed\n");
     sleep_ms(50);
 
     ioctl_set_u32(WLC_SET_ANTDIV, 0);
@@ -863,7 +917,7 @@ static int wifi_on(void) {
     iovar_set_u32("ampdu_rx_factor", 0);
 
     /* Enable async events (all except txfail/radio/probe/ifchange/proberesp) */
-    p = tx_buf + 28;
+    uint8_t *p = tx_buf + 28;
     memcpy(p, "bsscfg:event_msgs", 18);
     put_le32(p + 18, 0);
     memset(p + 22, 0xFF, 19);
@@ -882,73 +936,42 @@ static int wifi_on(void) {
     return 0;
 }
 
-int cyw43_init(void) {
-    printf("[WIFI] CYW43439 driver init\n");
-
-    if (!sdhost_is_active()) {
-        printf("[WIFI] SD card owns the Arasan controller - WiFi unavailable\n");
-        return -1;
+static uint8_t board_mac[6];
+void cyw43_set_board_mac(const uint8_t mac[6]){memcpy(board_mac,mac,6);}
+int cyw43_init(int (*read_blob)(const char *, uint8_t *, unsigned)) {
+    if(cyw43_available())return 0;
+    static uint8_t firmware[600 * 1024 + 3], nv_text[16 * 1024], clm[64 * 1024];
+    tx_seq=last_credit=wlan_fc=0;ioctl_id=0;
+    resp_len=resp_status=resp_ready=0;rx_head=rx_tail=0;
+    join_bits=join_fail=scan_count=scan_state=0;cur_window=BP_WINDOW_INVALID;
+    cur_ssid[0]=0;
+    rssi_reset();
+    int fw_size = read_blob(FW_PATH, firmware, sizeof(firmware) - 3);
+    int nv_size = read_blob(NVRAM_PATH, nv_text, sizeof(nv_text));
+    if (fw_size <= 0 || nv_size <= 0) {
+        printf("[WIFI] Bundled firmware/NVRAM unavailable; keys %s and %s\n", FW_PATH, NVRAM_PATH);
+        return -2;
     }
-
-    /* Load firmware blobs from the FAT32 root */
-    int fw_size = fat32_file_size(FW_PATH);
-    int nv_size = fat32_file_size(NVRAM_PATH);
-    if (fw_size <= 0 || fw_size > 600 * 1024 || nv_size <= 0 || nv_size > 16 * 1024) {
-        printf("[WIFI] Firmware files missing on SD (need %s + .txt)\n", FW_PATH);
-        return -1;
-    }
-
-    uint8_t *fw = malloc(fw_size + 3);
-    char *nv_txt = malloc(nv_size + 1);
-    if (!fw || !nv_txt) {
-        free(fw); free(nv_txt);
-        return -1;
-    }
-    int fw_read = fat32_read_file(FW_PATH, fw, fw_size);
-    int nv_read = fat32_read_file(NVRAM_PATH, nv_txt, nv_size);
-    if (fw_read != fw_size || nv_read != nv_size) {
-        printf("[WIFI] Firmware read failed (fw %d/%d, nvram %d/%d)\n",
-               fw_read, fw_size, nv_read, nv_size);
-        free(fw); free(nv_txt);
-        return -1;
-    }
-    memset(fw + fw_size, 0, 3);
-
+    memset(firmware + fw_size, 0, 3);
     uint32_t nv_len = 0;
-    uint8_t *nvram = nvram_build(nv_txt, nv_size, &nv_len);
-    free(nv_txt);
-    if (!nvram) {
-        free(fw);
-        return -1;
+    uint8_t *nvram = nvram_build((const char *)nv_text, (uint32_t)nv_size, &nv_len);
+    if (!nvram) return -22;
+    int clm_size = read_blob(CLM_PATH, clm, sizeof(clm));
+    if(clm_size<=0){
+        printf("[WIFI] Bundled CLM unavailable at key %s (%d)\n",CLM_PATH,clm_size);
+        return clm_size<0?clm_size:-2;
     }
+    printf("[WIFI] Built-in firmware ready: fw=%d nvram=%d clm=%d\n",fw_size,nv_size,clm_size);
 
-    int clm_size = fat32_file_size(CLM_PATH);
-    uint8_t *clm = NULL;
-    if (clm_size > 0 && clm_size < 64 * 1024) {
-        clm = malloc(clm_size);
-        if (clm && fat32_read_file(CLM_PATH, clm, clm_size) != clm_size) {
-            free(clm);
-            clm = NULL;
-        }
-    }
-
-    klog_save("/vibeos.log");
     if (sdio_arasan_init() < 0) {
         sdio_arasan_shutdown();
-        free(fw); free(nvram); free(clm);
-        return -1;
+        return -19;
     }
-    klog_save("/vibeos.log");
-
     cur_window = BP_WINDOW_INVALID;
-    if (chip_bringup(fw, fw_size, nvram, nv_len) < 0) {
-        free(fw); free(nvram); free(clm);
+    if (chip_bringup(firmware, (uint32_t)fw_size, nvram, nv_len) < 0) {
         sdio_arasan_shutdown();
-        return -1;
+        return -5;
     }
-    klog_save("/vibeos.log");
-    free(fw);
-    free(nvram);
 
     /* First control transfer: firmware version */
     char ver[128];
@@ -957,16 +980,23 @@ int cyw43_init(void) {
         printf("[WIFI] Firmware: %s\n", ver);
     } else {
         printf("[WIFI] No response from firmware\n");
-        free(clm);
         sdio_arasan_shutdown();
         return -1;
     }
 
-    if (clm) {
-        clm_load(clm, clm_size);
-        free(clm);
-    }
+    if (clm_size <= 0 || clm_load(clm, (uint32_t)clm_size)<0) {sdio_arasan_shutdown();return -1;}
 
+    static const uint8_t placeholder[6]={0,0x90,0x4c,0xc5,0x12,0x38};
+    uint8_t current[6]={0};
+    int mac_read=iovar_get("cur_etheraddr",current,6);
+    int unset=1,match=1;
+    for(unsigned i=0;i<6;i++){if(current[i])unset=0;if(current[i]!=placeholder[i])match=0;}
+    if(mac_read<0||unset||match||(current[0]&1)){
+        unsigned any=0;for(unsigned i=0;i<6;i++)any|=board_mac[i];
+        if(!any||(board_mac[0]&1)||iovar_set_n("cur_etheraddr",board_mac,6)<0){
+            printf("[WIFI] No unique MAC; radio not enabled\n");sdio_arasan_shutdown();return -1;
+        }
+    }
     if (wifi_on() < 0) {
         sdio_arasan_shutdown();
         return -1;
@@ -982,9 +1012,8 @@ int cyw43_init(void) {
         if (wifi_mac[i] != 0xFF) ff = 0;
     }
     if (zero || ff) {
-        /* locally administered fallback */
-        wifi_mac[0] = 0x02; wifi_mac[1] = 0x42; wifi_mac[2] = 0x56;
-        wifi_mac[3] = 0x4F; wifi_mac[4] = 0x53; wifi_mac[5] = 0x01;
+        printf("[WIFI] Invalid MAC from firmware; refusing shared fallback\n");
+        sdio_arasan_shutdown();return -1;
     }
     printf("[WIFI] MAC %x:%x:%x:%x:%x:%x\n",
            wifi_mac[0], wifi_mac[1], wifi_mac[2],
@@ -995,14 +1024,15 @@ int cyw43_init(void) {
     return 0;
 }
 
-/* --- Data path (net_driver_t) --- */
+/* --- Data path --- */
 
-static void cyw_get_mac(uint8_t *mac) {
+void cyw43_get_mac(uint8_t *mac) {
     memcpy(mac, wifi_mac, 6);
 }
 
-static int cyw_send(const void *data, uint32_t len) {
+int cyw43_send(const void *data, uint32_t len) {
     if (wifi_state != WIFI_STATE_CONNECTED || len > 1514) return -1;
+    if (wlan_fc || last_credit == tx_seq) return -11;
     tx_buf[12] = 0;
     tx_buf[13] = 0;
     tx_buf[14] = 0x20;  /* BDC version 2 */
@@ -1013,15 +1043,19 @@ static int cyw_send(const void *data, uint32_t len) {
     return sdpcm_send(2, 6 + len);
 }
 
-static int cyw_has_packet(void) {
-    if (wifi_state == WIFI_STATE_UNAVAILABLE) return 0;
-    if (rx_head == rx_tail) {
-        poll_one();
+void cyw43_service(void) {
+    if (wifi_state==WIFI_STATE_UNAVAILABLE) return;
+    /* Bound the ordinary packet burst by count and elapsed time. One SDIO
+     * transfer may still take longer on a hardware timeout. */
+    uint32_t start=hal_get_time_us();
+    for (unsigned i=0;i<8;i++) {
+        if (i && hal_get_time_us()-start>=RADIO_BUDGET_US) break;
+        if (poll_one()==-1) break;
     }
-    return rx_head != rx_tail;
+    if (hal_get_time_us()-start<RADIO_BUDGET_US) rssi_service();
 }
 
-static int cyw_recv(void *buf, uint32_t maxlen) {
+int cyw43_receive(void *buf, uint32_t maxlen) {
     if (rx_head == rx_tail) return 0;
     uint32_t len = rx_lens[rx_tail];
     if (len > maxlen) len = maxlen;
@@ -1030,17 +1064,20 @@ static int cyw_recv(void *buf, uint32_t maxlen) {
     return len;
 }
 
-const net_driver_t cyw43_net_driver = {
-    .get_mac = cyw_get_mac,
-    .send = cyw_send,
-    .recv = cyw_recv,
-    .has_packet = cyw_has_packet,
-};
-
 /* --- Control API --- */
+
+int cyw43_link_state(void){return wifi_state;}
 
 int cyw43_available(void) {
     return wifi_state != WIFI_STATE_UNAVAILABLE;
+}
+
+void cyw43_shutdown(void) {
+    if (cyw43_available()) sdio_arasan_shutdown();
+    wifi_state = WIFI_STATE_UNAVAILABLE;
+    rssi_reset();
+    cur_ssid[0] = 0;
+    rx_head = rx_tail = 0;
 }
 
 int cyw43_scan(wifi_scan_result_t *out, int max) {
@@ -1064,19 +1101,17 @@ int cyw43_scan(wifi_scan_result_t *out, int max) {
     if (iovar_set_n("escan", req, sizeof(req)) < 0) {
         printf("[WIFI] escan request failed\n");
         scan_state = 0;
-        klog_save("/vibeos.log");
         return -1;
     }
 
     uint32_t start = hal_get_time_us();
     while (scan_state == 1 && hal_get_time_us() - start < 5000000) {
-        cyw43_poll();
+        cyw43_poll(16);
         sleep_ms(10);
     }
     printf("[WIFI] scan done: state=%d results=%d\n", scan_state, scan_count);
     int completed = scan_state == 2;
     scan_state = 0;
-    klog_save("/vibeos.log");
     if (!completed) return -1;
 
     int n = scan_count < max ? scan_count : max;
@@ -1135,10 +1170,10 @@ int cyw43_connect(const char *ssid, const char *pass) {
         return -1;
     }
 
-    printf("[WIFI] Joining \"%s\"...\n", ssid);
+    printf("[WIFI] Joining access point\n");
     uint32_t start = hal_get_time_us();
     while (hal_get_time_us() - start < 15000000) {
-        cyw43_poll();
+        cyw43_poll(16);
         if (join_fail) {
             printf("[WIFI] Join failed (%s)\n",
                    join_fail == 3 ? "network not found" :
@@ -1156,14 +1191,11 @@ int cyw43_connect(const char *ssid, const char *pass) {
     }
 
     wifi_state = WIFI_STATE_CONNECTED;
+    rssi_reset();
     memcpy(cur_ssid, ssid, slen);
     cur_ssid[slen] = 0;
-    printf("[WIFI] Associated with \"%s\"\n", ssid);
+    printf("[WIFI] Associated\n");
 
-    if (dhcp_run(10000) < 0) {
-        printf("[WIFI] DHCP failed\n");
-        return -1;
-    }
     return 0;
 }
 
@@ -1172,13 +1204,7 @@ int cyw43_status(wifi_status_t *st) {
     memset(st, 0, sizeof(*st));
     st->state = wifi_state;
     memcpy(st->ssid, cur_ssid, 33);
-    st->ip = net_get_ip();
-    if (wifi_state == WIFI_STATE_CONNECTED) {
-        int32_t rssi = 0;
-        if (wl_ioctl(WLC_GET_RSSI, 0, &rssi, 4, 0) == 0) {
-            st->rssi = rssi;
-        }
-    }
+    if (wifi_state == WIFI_STATE_CONNECTED) st->rssi=cached_rssi;
     return 0;
 }
 
@@ -1186,25 +1212,8 @@ int cyw43_disconnect(void) {
     if (wifi_state < WIFI_STATE_IDLE) return -1;
     ioctl_set_u32(WLC_DISASSOC, 0);
     wifi_state = WIFI_STATE_IDLE;
+    rssi_reset();
     cur_ssid[0] = 0;
     join_bits = 0;
     return 0;
 }
-
-#else /* !TARGET_PI */
-
-int cyw43_init(void) { return -1; }
-int cyw43_available(void) { return 0; }
-int cyw43_scan(wifi_scan_result_t *out, int max) { (void)out; (void)max; return -1; }
-int cyw43_connect(const char *ssid, const char *pass) { (void)ssid; (void)pass; return -1; }
-int cyw43_status(wifi_status_t *st) {
-    if (st) {
-        memset(st, 0, sizeof(*st));
-    }
-    return -1;
-}
-int cyw43_disconnect(void) { return -1; }
-
-const net_driver_t cyw43_net_driver = { 0, 0, 0, 0 };
-
-#endif /* TARGET_PI */

@@ -51,7 +51,11 @@ static struct {
     uint32_t after[1024];
 } surface __attribute__((aligned(4096)));
 
-static inline void barrier(void) { asm volatile("dsb sy" ::: "memory"); }
+static inline void barrier(void) {
+#ifndef V3D_HOST_TEST
+ asm volatile("dsb sy" ::: "memory");
+#endif
+}
 static void clean(const void *p, size_t length) {
     platform.dma_clean(platform.context, p, length);
     barrier();
@@ -182,6 +186,38 @@ static void disable(void) {
     set_ready(0);
 }
 
+static int clear_pending;
+static uint32_t clear_color,clear_start,clear_prev;
+int v3d_clear_begin(uint32_t color){
+ if(!v3d_available()||failed)return -1;
+ if(!acquire())return -2;
+ uint32_t target=bus(surface.pixels,sizeof(surface.pixels)),commands=bus(cl,sizeof(cl));
+ if(!target||!commands||!idle()){release();return -3;}
+ size_t n=v3d_build_clear_cl(cl,sizeof(cl),target,color);
+ if(n!=V3D_CLEAR_CL_BYTES){release();return -3;}
+ for(unsigned i=0;i<1024;i++)surface.before[i]=surface.after[i]=GUARD;
+ for(unsigned i=0;i<PIXELS;i++)surface.pixels[i]=~color;
+ clean(&surface,sizeof(surface));clean(cl,sizeof(cl));
+ V3D(L2CACTL)=4;V3D(SLCACTL)=0x0f0f0f0fu;barrier();
+ clear_color=color;clear_prev=V3D(RFC)&255u;clear_start=time_us();clear_pending=1;
+ V3D(CT1CA)=commands;barrier();V3D(CT1EA)=commands+(uint32_t)n;barrier();
+ return 0;
+}
+/* Poll once; no spin or sleep. Output is copied only after verified completion.
+ * Private DMA storage is permanently reserved after any uncertain failure. */
+int v3d_clear_poll(uint32_t *out,unsigned count){
+ if(!clear_pending||!out||count!=PIXELS)return -1;
+ int rc=0;
+ if((V3D(CT1CS)&CT_ERR)||(V3D(PCS)&(1u<<8)))rc=-2;
+ else if((V3D(RFC)&255u)!=clear_prev&&idle()){
+  invalidate(&surface,sizeof(surface));
+  for(unsigned i=0;i<1024;i++)if(surface.before[i]!=GUARD||surface.after[i]!=GUARD){rc=-3;break;}
+  if(!rc)for(unsigned i=0;i<PIXELS;i++)if(surface.pixels[i]!=clear_color){rc=-3;break;}
+  if(!rc){for(unsigned i=0;i<PIXELS;i++)out[i]=surface.pixels[i];clear_pending=0;release();return 1;}
+ }else if(!expired(clear_start,200000u))return 0;
+ else rc=-4;
+ V3D(CT1CS)=CT_RESET;barrier();clear_pending=0;disable();release();return rc;
+}
 static int submit(unsigned thread, uint32_t address, size_t len) {
     unsigned cs=thread?CT1CS:CT0CS, ca=thread?CT1CA:CT0CA;
     unsigned ea=thread?CT1EA:CT0EA, counter=thread?RFC:BFC;

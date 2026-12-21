@@ -7,7 +7,7 @@ struct vg_avail {uint16_t flags,idx,ring[2],event;};
 struct vg_used {uint16_t flags,idx;struct vused_elem ring[2];uint16_t event;};
 struct vg_queue {struct vdesc desc[2] __attribute__((aligned(16)));volatile struct vg_avail avail;volatile struct vg_used used;};
 struct vg_dma {struct vg_queue ctrl,cursor;uint8_t request[64] __attribute__((aligned(8)));struct vg_header response;};
-struct vg_device {struct vk_dma_region region;struct vg_dma *dma;uintptr_t base;uint64_t frequency,started,fence;uint16_t completed;unsigned pending,failed,ready,present_stage,present_ack;};
+struct vg_device {struct vk_dma_region region;struct vg_dma *dma;uintptr_t base;uint64_t frequency,started,fence;uint16_t completed;unsigned pending,failed,ready,present_stage,present_ack;struct vg_rect dirty,inflight;uint64_t transfer_bytes,transfer_frames;};
 static inline int vg_queue_config(struct vg_device *g,struct vg_queue *q,unsigned index){uint64_t d,a,u;if(vk_dma_translate(&g->region,q->desc,sizeof(q->desc),&d)||vk_dma_translate(&g->region,&q->avail,sizeof(q->avail),&a)||vk_dma_translate(&g->region,&q->used,sizeof(q->used),&u))return -22;q->avail.flags=1;return vmmio_config_queue(g->base,index,2,d,a,u);}
 static inline void vg_fail(struct vg_device *g){g->failed=1;vmmio_failed(g->base);}
 static inline int vg_submit(struct vg_device *g,const void *request,unsigned size){if(!g->dma||g->failed)return -5;if(g->pending)return -11;if(size<sizeof(struct vg_header)||size>sizeof(g->dma->request))return -22;struct vg_dma *d=g->dma;struct vg_queue *q=&d->ctrl;for(unsigned i=0;i<size;i++)d->request[i]=((const uint8_t*)request)[i];struct vg_header *h=(struct vg_header*)d->request;h->flags=VG_FLAG_FENCE;h->fence=++g->fence;d->response=(struct vg_header){0};uint64_t req,resp;if(vk_dma_translate(&g->region,d->request,size,&req)||vk_dma_translate(&g->region,&d->response,sizeof(d->response),&resp))return -22;
@@ -22,8 +22,14 @@ static inline int vg_attach(struct vg_device *g,struct vk_dma_pool *pool,uintptr
  bad:vg_fail(g);if(!vmmio_reset(base)){vk_dma_free(pool,&g->region);g->dma=0;}return r;}
 /* Present is an asynchronous transfer followed by a resource flush. The
  * framebuffer may not be changed until the transfer/flush fence is retired. */
-static inline int vg_start_present(struct vg_device *g){if(!g->ready||g->failed)return -19;if(g->pending||g->present_stage)return -11;struct vg_transfer t={.h=vg_hdr(VG_TRANSFER),.rect=vg_full(),.resource=VG_RESOURCE};int r=vg_submit(g,&t,sizeof(t));if(!r){g->present_stage=1;g->present_ack=0;}return r;}
-static inline void vg_service(struct vg_device *g){if(!g->present_stage||g->failed)return;int r=vg_poll(g);if(r)return;if(g->present_stage==1){struct vg_flush f={.h=vg_hdr(VG_FLUSH),.rect=vg_full(),.resource=VG_RESOURCE};if(vg_submit(g,&f,sizeof(f))){vg_fail(g);return;}g->present_stage=2;}else{g->present_stage=0;g->present_ack=1;}}
-static inline int vg_present(struct vg_device *g){if(!g->ready||g->failed)return -5;vg_service(g);if(g->failed)return -5;if(g->present_ack){g->present_ack=0;return 0;}if(g->present_stage)return -11;int r=vg_start_present(g);return r?r:-11;}
+static inline void vg_damage(struct vg_device *g,struct vg_rect r){g->dirty=vg_union(g->dirty,r);}
+static inline int vg_start_present(struct vg_device *g){
+ if(!g->ready||g->failed)return -19;if(g->pending||g->present_stage)return -11;
+ if(!vg_rect_valid(g->dirty))return 0;
+ struct vg_transfer t=vg_transfer_rect(g->dirty);int r=vg_submit(g,&t,sizeof(t));
+ if(!r){g->inflight=g->dirty;g->dirty=(struct vg_rect){0};g->present_stage=1;g->present_ack=0;g->transfer_bytes+=vg_rect_bytes(g->inflight);g->transfer_frames++;}return r;
+}
+static inline void vg_service(struct vg_device *g){if(!g->present_stage||g->failed)return;int r=vg_poll(g);if(r)return;if(g->present_stage==1){struct vg_flush f=vg_flush_rect(g->inflight);if(vg_submit(g,&f,sizeof(f))){vg_fail(g);return;}g->present_stage=2;}else{g->present_stage=0;g->present_ack=1;g->inflight=(struct vg_rect){0};}}
+static inline int vg_present(struct vg_device *g){if(!g->ready||g->failed)return -5;vg_service(g);if(g->failed)return -5;if(g->present_ack){g->present_ack=0;return 0;}if(g->present_stage)return -11;if(!vg_rect_valid(g->dirty))return 0;int r=vg_start_present(g);return r?r:-11;}
 static inline int vg_shutdown(struct vg_device *g,struct vk_dma_pool *pool){if(!g->dma)return 0;if(vmmio_reset(g->base))return -5;g->ready=0;g->dma=0;return vk_dma_free(pool,&g->region);}
 #endif

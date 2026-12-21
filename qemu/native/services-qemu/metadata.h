@@ -181,7 +181,8 @@ static inline void md_ctime(struct transaction *t,unsigned char *r){
 /* The filesystem worker owns the transaction. Reject unlink/replace with live descriptors.
  * Bounded atomic payload, single-block directories, regular rename
  * without replacement, regular hardlinks, no directory rename. */
-static inline int md_operation(struct transaction *t,struct storage *s,struct vf_fs *v,struct persist *p,unsigned op,const char *path,const char *other,const unsigned char *data,unsigned len){
+static inline int md_operation_mode(struct transaction *t,struct storage *s,struct vf_fs *v,struct persist *p,unsigned op,const char *path,const char *other,const unsigned char *data,unsigned len,unsigned mode,unsigned owner){
+    if(owner>65535||mode>0777||(owner&&op!=MD_CREATE&&op!=MD_MKDIR))return -22;
     if(t->failed||p->failed)return -5;if(!t->enabled||!p->enabled)return -30;
     if(op>MD_SYMLINK||len>MD_LIMIT)return -22;
     if(op==MD_SYMLINK){if(!len||len>VF_SYMLINK_MAX||!data)return -22;for(unsigned i=0;i<len;i++)if(!data[i])return -22;}
@@ -197,7 +198,7 @@ static inline int md_operation(struct transaction *t,struct storage *s,struct vf
     if(creating){
         if(op==MD_COPY){parentino=s->inode[parent2];d=md_dir(t,s,parentino);if(!d)return -95;name=name2;path=other;}
         int64_t newino=md_inode(t,s,parentino,dir);if(newino<0)return newino;ino=newino;
-        unsigned char *r=md_raw(t,s,ino);if(!r)return -5;tx_zero(r,256);tx_le16(r,dir?0x41ed:op==MD_SYMLINK?0xa1ff:0x81a4);tx_le16(r+26,dir?2:1);tx_le32(r+32,0x80000);tx_le32(r+100,t->seq);tx_le16(r+128,32);tx_le16(r+40,0xf30a);tx_le16(r+44,4);md_stamp(t,r,1);
+        unsigned char *r=md_raw(t,s,ino);if(!r)return -5;tx_zero(r,256);tx_le16(r,dir?0x41ed:op==MD_SYMLINK?0xa1ff:(0x8000|mode));tx_le16(r+2,owner);tx_le16(r+24,owner);tx_le16(r+26,dir?2:1);tx_le32(r+32,0x80000);tx_le32(r+100,t->seq);tx_le16(r+128,32);tx_le16(r+40,0xf30a);tx_le16(r+44,4);md_stamp(t,r,1);
         if((rc=md_insert(d,name,ino,dir?2:op==MD_SYMLINK?7:1)))return rc;
         if(dir){unsigned char *pr=md_raw(t,s,parentino);if(!pr||le16(pr+26)==65535)return -95;tx_le16(pr+26,le16(pr+26)+1);unsigned char *gd=md_gd(t,s,(ino-1)/s->fs.ipg);if(!gd)return -28;tx_le16(gd+16,le16(gd+16)+1);len=TX_BS;}
         if(op==MD_SYMLINK){tx_zero(r+40,60);tx_copy(r+40,data,len);tx_le32(r+32,0);tx_le32(r+4,len);}
@@ -229,5 +230,22 @@ static inline int md_operation(struct transaction *t,struct storage *s,struct vf
     unsigned g=(ino-1)/s->fs.ipg;unsigned char desc[32];struct rw_group a;if((rc=md_desc(t,s,g,desc,&a)))return rc;unsigned char *ib=md_stage(t,s,a.imap);if(!ib||!tx_bit(ib,(ino-1)%s->fs.ipg))return -22;
     tx_zero(r,256);md_clear(ib,(ino-1)%s->fs.ipg);if((rc=md_count(t,s,g,16,14,1)))return rc;if((rc=md_finish(t,s,p)))return rc;
     tx_zero(&v->node[idx],sizeof(v->node[idx]));s->inode[idx]=0;return 0;
+}
+/* Historical VFS calls retain fixed metadata. POSIX create uses the explicit
+ * variant so mode and uid/gid reach the journal in the same transaction. */
+static inline int md_operation(struct transaction *t,struct storage *s,struct vf_fs *v,struct persist *p,unsigned op,const char *path,const char *other,const unsigned char *data,unsigned len){
+    return md_operation_mode(t,s,v,p,op,path,other,data,len,0644,0);
+}
+/* Single-user POSIX metadata operation, not a bypass for protected native files. */
+static inline int md_chmod(struct transaction *t,struct storage *s,struct vf_fs *v,struct persist *p,unsigned node,unsigned mode){
+    if(mode>0777||node>=VF_NODES)return -22;
+    if(t->failed||p->failed)return -5;
+    if(!t->enabled||!p->enabled||!s->inode[node]||md_protected_inode(s,v,node))return -30;
+    struct ex_inode old;int rc=ex_inode_get(&s->fs,s->inode[node],&old);if(rc)return rc;
+    if(old.uid!=1000)return -1;
+    if(v->node[node].type!=VF_REG)return -95;
+    rc=md_start(t,s,p);if(rc)return rc;
+    unsigned char *r=md_raw(t,s,s->inode[node]);if(!r)return -5;
+    tx_le16(r,(old.mode&0xf000)|mode);md_ctime(t,r);return md_finish(t,s,p);
 }
 #endif

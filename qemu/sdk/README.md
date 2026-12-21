@@ -78,5 +78,70 @@ with explicit packet structs, not BSD sockets; retry EAGAIN. `vibe_getrandom`
 reads bounded VirtIO entropy, also nonblocking. Native display calls are
 exclusive, tile blits limited to 64 KiB, present returns EAGAIN until the
 transfer/flush completes. `libvibeui.a` implements software surface rendering,
-alpha blending and minimal z-order/focus/hit-test policies. See
-`native/services-qemu/apps/desktop-demo.c` and `surface-client.c` for an example.
+alpha blending and minimal z-order/focus/hit-test policies.
+
+VibeWindowServer and its clients use `vibe/window.h` and the SDK's Mach
+port wrappers. The server launches each client suspended, maps one
+resident surface into it, grants a SEND right and resumes it. The client
+publishes its pixels before sending the readiness message. The launch
+protocol currently serves a fixed pair of demo clients. See
+`native/services-qemu/apps/windowserver.c` and `surface-client.c`.
+
+## Local application packages
+
+`python3 sdk/tools/vibepkg.py demo 1.0.0 demo.elf demo.vpk` creates a
+bundle for a static ARM64 ELF up to 256 KiB. Package names use lowercase
+letters, digits and hyphens. Versions use the three numeric SemVer fields.
+The SHA-256 digest covers the metadata and the payload. This local format
+provides integrity checks. VibeUpdate adds signature verification for the
+same local application format.
+[SHA-256 standard](https://doi.org/10.6028/NIST.FIPS.180-4) · [Semantic Versioning](https://semver.org/)
+
+From the VibeMach shell with a writable EXT4 volume:
+
+```text
+run /bin/vibepkg install /disk/demo.vpk
+run /bin/vibepkg list
+run /bin/vibepkg run demo
+run /bin/vibepkg activate demo 1.0.0
+```
+
+VibePkg creates each version in one journaled operation and refuses
+reinstallation with different bytes. It changes the active-version record
+after installing or comparing the complete executable. Previous versions
+remain available.
+
+## Signed local application updates
+
+`python3 sdk/tools/vibeupdate.py sign release-ed25519.pem demo.vpk demo.vup`
+signs a bundle with an existing Ed25519 private key using OpenSSL. Export the
+corresponding 32-byte public key with
+`python3 sdk/tools/vibeupdate.py public release-ed25519.pem vibeup.pub`.
+
+The guest checks `/etc/vibeup.pub` in InitRAMFS, then `/boot/vibeup.pub`
+on the Pi boot volume. An operator can also supply a trusted key explicitly.
+Apply an older signed bundle through the same command to roll back.
+
+```text
+run /bin/vibeupdate verify-update /disk/demo.vup /disk/vibeup.pub
+run /bin/vibeupdate apply /disk/demo.vup /disk/vibeup.pub
+```
+
+The verifier checks a signature over the VibeUpdate v1 domain and the
+VPKG digest, then uses the VibePkg journaled install path.
+[Upstream Ed25519 verifier](https://monocypher.org/manual/ed25519)
+
+## Desktop preferences
+
+Use `run /bin/vibesettings show`, `run /bin/vibesettings set language ro`,
+`run /bin/vibesettings set theme light` or
+`run /bin/vibesettings set wallpaper solid`. The available values are
+`en` and `ro`, `dark` and `light`, and `gradient` and `solid`. The
+`reset` command restores the defaults. VibeSettings writes
+`/disk/desktop.cfg` on writable EXT4. On the shared Pi kernel,
+`/boot/desktop.cfg` can provide the preferences when the EXT4 file is absent.
+
+Applications with the display capability can use `vibe_clipboard_set`
+and `vibe_clipboard_get` for up to 4096 bytes shared inside the guest.
+A zero-capacity read returns the current size. A zero-byte write clears
+the clipboard.

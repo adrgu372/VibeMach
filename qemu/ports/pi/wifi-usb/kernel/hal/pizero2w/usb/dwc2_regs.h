@@ -11,7 +11,7 @@
 #include <stdint.h>
 
 // Peripheral base for Pi Zero 2W (BCM2710)
-#define PERI_BASE       0x3F000000
+#define PERI_BASE       0x3F000000UL
 
 // DWC2 USB Controller base
 #define USB_BASE        (PERI_BASE + 0x980000)
@@ -206,6 +206,7 @@
 #define MAILBOX_BASE    (PERI_BASE + 0x00B880)
 #define MAILBOX_READ    (*(volatile uint32_t *)(MAILBOX_BASE + 0x00))
 #define MAILBOX_STATUS  (*(volatile uint32_t *)(MAILBOX_BASE + 0x18))
+#define MAILBOX_WRITE_STATUS (*(volatile uint32_t *)(MAILBOX_BASE + 0x38))
 #define MAILBOX_WRITE   (*(volatile uint32_t *)(MAILBOX_BASE + 0x20))
 
 #define MAILBOX_FULL    0x80000000

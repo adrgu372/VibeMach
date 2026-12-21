@@ -2,7 +2,8 @@
 """Two QEMU boots on a disposable disk, then optional independent e2fsck."""
 import datetime, os, re, selectors, subprocess, sys, time, tempfile, shutil, pathlib, struct, gzip, socket, threading
 qemu, image, disk = sys.argv[1:4]
-version = (pathlib.Path(__file__).resolve().parents[2] / "VERSION").read_text().strip()
+repo = pathlib.Path(__file__).resolve().parents[2]
+version = (repo / "VERSION").read_text().strip()
 rtc_date = '2024-01-02T03:04:05'
 rtc_epoch = int(datetime.datetime.fromisoformat(rtc_date).replace(tzinfo=datetime.timezone.utc).timestamp())
 memory = os.environ.get('QEMU_MEMORY', '128M')
@@ -14,9 +15,13 @@ posix_only = sys.argv[4:] == ['--posix']
 multi_only = len(sys.argv)==6 and sys.argv[4]=='--multi'
 wide_only = sys.argv[4:] == ['--wide']
 bulk_only = sys.argv[4:] == ['--bulk']
-fixtures = pathlib.Path(sys.argv[4]) if len(sys.argv)>4 and not (cancel_only or smoke_only or file_only or posix_only or multi_only or wide_only or bulk_only) else None
+package_only = len(sys.argv) == 6 and sys.argv[4] == '--vibepkg'
+update_only = len(sys.argv) == 6 and sys.argv[4] == '--vibeupdate'
+settings_only = sys.argv[4:] == ['--vibesettings']
+desktop_preview = sys.argv[4:] == ['--desktop-preview']
+fixtures = pathlib.Path(sys.argv[4]) if len(sys.argv)>4 and not (cancel_only or smoke_only or file_only or posix_only or multi_only or wide_only or bulk_only or package_only or update_only or settings_only or desktop_preview) else None
 
-def boot(disk, commands, expected, readonly=False, extra=()):
+def boot(disk, commands, expected, readonly=False, extra=(), expected_exits=None):
     drive=f'file={disk},format=raw,if=none,id=vd0,'+('readonly=on' if readonly else 'cache=writeback')
     args=[qemu,'-accel','tcg,thread=multi','-M','virt,gic-version=2,secure=off,virtualization=off','-cpu','cortex-a53','-smp',str(cores),'-m',memory,'-rtc',f'base={rtc_date},clock=vm','-nographic','-monitor','none','-global','virtio-mmio.force-legacy=false','-drive',drive,'-device','virtio-blk-device,drive=vd0','-object','rng-random,id=vrng,filename=/dev/urandom','-device','virtio-rng-device,rng=vrng','-kernel',image]
     args.extend(extra)
@@ -41,7 +46,8 @@ def boot(disk, commands, expected, readonly=False, extra=()):
         missing = [x.decode(errors='replace') for x in common+expected if x not in log]
         failures = [line.decode(errors='replace') for line in log.splitlines() if b'FAIL' in line]
         exits = [int(x) for x in re.findall(rb'exit status (-?\d+)', log)]
-        if missing or failures or any(exits):
+        wrong_exits = any(exits) if expected_exits is None else exits != expected_exits
+        if missing or failures or wrong_exits:
             raise RuntimeError(f'guest checks: missing={missing}; failures={failures}; exit statuses={exits}')
         memory_spec = re.fullmatch(r'(\d+)([mMgG]?)', memory)
         if memory_spec:
@@ -59,6 +65,170 @@ def boot(disk, commands, expected, readonly=False, extra=()):
     finally:
         sel.close()
         if p.poll() is None:p.kill();p.wait()
+
+if desktop_preview:
+    with tempfile.TemporaryDirectory(prefix='vibemach-preview-') as tmp:
+        work = pathlib.Path(tmp) / 'preview.ext4'
+        shutil.copyfile(disk, work)
+        log = boot(work, [
+            'echo Salut VibeMach | wc -w',
+            'grep -in vibemach /etc/motd',
+            'run /bin/desktop --once',
+            'run /bin/desktop --video-smoke',
+            'run /sbin/windowserver --once',
+            'exit',
+        ], [b'2\r\n', b'1:VibeMach Native',
+            b'[DISPLAY] VirtIO GPU scanout 1920x1080 XRGB8888',
+            b'[DESKTOP] Native KDE-style desktop 1920x1080 ready',
+            b'[GPU] partial present frames=',
+            b'[VIDEO] PASS native Y4M file',
+            b'[WINDOWSERVER] PASS two isolated clients',
+            b'[WINDOWSERVER] PASS clients reaped and display released'],
+            extra=['-device','virtio-gpu-device','-device','virtio-keyboard-device',
+                   '-device','virtio-mouse-device','-netdev','user,id=vn0',
+                   '-device','virtio-net-device,netdev=vn0'], expected_exits=[0,0,0])
+        subprocess.run(['e2fsck','-fn',str(work)],check=True)
+        print('[PREVIEW] PASS shell filters, Full HD desktop, isolated clients and clean filesystem')
+    sys.exit(0)
+
+if update_only:
+    with tempfile.TemporaryDirectory(prefix='vibemach-update-') as tmp:
+        directory = pathlib.Path(tmp)
+        work = directory / 'update.ext4'
+        shutil.copyfile(disk, work)
+        builder = repo / 'sdk/tools/vibepkg.py'
+        signer = repo / 'sdk/tools/vibeupdate.py'
+        trusted, other = directory / 'trusted.pem', directory / 'other.pem'
+        public = directory / 'trusted.pub'
+        for key in (trusted, other):
+            subprocess.run(['openssl', 'genpkey', '-algorithm', 'ED25519', '-out', str(key)], check=True)
+        subprocess.run([sys.executable, str(signer), 'public', str(trusted), str(public)], check=True)
+
+        def inject(file):
+            subprocess.run(['debugfs', '-w', '-R', f'write {file} /{file.name}', str(work)], check=True)
+
+        inject(public)
+        for name, release, signing_key in [('first', '1.0.0', trusted), ('second', '2.0.0', trusted),
+                                           ('wrong', '3.0.0', other)]:
+            bundle, update = directory / f'{name}.vpk', directory / f'{name}.vup'
+            subprocess.run([sys.executable, str(builder), 'signed-demo', release, sys.argv[5], str(bundle)], check=True)
+            subprocess.run([sys.executable, str(signer), 'sign', str(signing_key), str(bundle), str(update)], check=True)
+            inject(update)
+        bytes_signed = (directory / 'second.vup').read_bytes()
+        tampered = directory / 'tampered.vup'
+        tampered.write_bytes(bytes_signed[:8] + bytes([bytes_signed[8] ^ 1]) + bytes_signed[9:])
+        inject(tampered)
+
+        updater = 'run /bin/vibeupdate'
+        trust = '/disk/trusted.pub'
+        log = boot(work, [
+            f'{updater} apply /disk/first.vup',
+            f'{updater} verify-update /disk/first.vup {trust}',
+            f'{updater} apply /disk/first.vup {trust}',
+            f'{updater} apply /disk/tampered.vup {trust}',
+            f'{updater} apply /disk/wrong.vup {trust}',
+            f'{updater} apply /disk/second.vup {trust}',
+            f'{updater} apply /disk/first.vup {trust}',
+            'exit',
+        ], [
+            b'[VIBEPKG] error -2', b'[VIBEUPDATE] verified signed signed-demo 1.0.0',
+            b'[VIBEUPDATE] applied signed signed-demo 2.0.0', b'[VIBEUPDATE] applied signed signed-demo 1.0.0',
+        ], expected_exits=[1, 0, 0, 1, 1, 0, 0])
+        if log.count(b'[VIBEUPDATE] signature or public key rejected') != 2:
+            raise RuntimeError('The wrong key and modified signature were not both rejected')
+        boot(work, ['run /bin/vibepkg list', 'run /bin/vibepkg run signed-demo', 'exit'],
+             [b'\nsigned-demo 1.0.0'], expected_exits=[0, 0])
+        listing = subprocess.run(['debugfs', '-R', 'ls -p /apps/signed-demo', str(work)], check=True,
+                                 capture_output=True).stdout
+        if b'/3.0.0/' in listing or b'/2.0.0/' not in listing:
+            raise RuntimeError('Signed update disk state disagrees with accepted versions')
+        subprocess.run(['e2fsck', '-fn', str(work)], check=True)
+        print('[VIBEUPDATE] PASS Ed25519 verification, trust refusal, signed rollback and reboot')
+    sys.exit(0)
+
+if settings_only:
+    with tempfile.TemporaryDirectory(prefix='vibemach-settings-') as tmp:
+        work = pathlib.Path(tmp) / 'settings.ext4'
+        shutil.copyfile(disk, work)
+        settings = 'run /bin/vibesettings'
+        boot(work, [
+            f'{settings} set language ro', f'{settings} set theme light',
+            f'{settings} set wallpaper solid', f'{settings} set language bad', 'exit',
+        ], [b'[VIBESETTINGS] language=ro theme=light wallpaper=solid',
+            b'[VIBESETTINGS] error -22'], expected_exits=[0, 0, 0, 1])
+        verify = pathlib.Path(tmp) / 'desktop.cfg'
+        subprocess.run(['debugfs', '-R', f'dump /desktop.cfg {verify}', str(work)], check=True)
+        if verify.read_bytes() != b'language=ro\ntheme=light\nwallpaper=solid\n':
+            raise RuntimeError('The desktop settings were changed by a refused selection')
+        boot(work, [f'{settings} show', 'run /sbin/windowserver --once', 'exit'],
+             [b'[VIBESETTINGS] language=ro theme=light wallpaper=solid',
+              b'[DESKTOP] language=ro theme=light wallpaper=solid',
+              b'[WINDOWSERVER] PASS clients reaped and display released'],
+             extra=['-device', 'virtio-gpu-device'], expected_exits=[0, 0])
+        subprocess.run(['e2fsck', '-fn', str(work)], check=True)
+        print('[VIBESETTINGS] PASS Romanian, theme and wallpaper persistence after reboot')
+    sys.exit(0)
+
+if package_only:
+    with tempfile.TemporaryDirectory(prefix='vibemach-pkg-') as tmp:
+        directory = pathlib.Path(tmp)
+        work = directory / 'test.ext4'
+        shutil.copyfile(disk, work)
+        first = pathlib.Path(sys.argv[5]).read_bytes()
+        second = first.replace(b'Hello from independent EL0 ELF!', b'Hallo from independent EL0 ELF!', 1)
+        if first == second:
+            raise RuntimeError('Package fixture is missing its version message')
+        builder = repo / 'sdk/tools/vibepkg.py'
+        descriptor = directory / 'demo.elf'
+        for suffix, version_name, payload in [('a', '1.0.0', first), ('b', '2.0.0', second),
+                                               ('bad', '3.0.0', second), ('collision', '1.0.0', second)]:
+            descriptor.write_bytes(payload)
+            bundle = directory / f'{suffix}.vpk'
+            subprocess.run([sys.executable, str(builder), 'hello', version_name, str(descriptor),
+                            str(bundle)], check=True)
+            if suffix == 'bad':
+                data = bundle.read_bytes()
+                bundle.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+            subprocess.run(['debugfs', '-w', '-R', f'write {bundle} /{suffix}.vpk', str(work)], check=True)
+
+        executable = 'run /bin/vibepkg'
+        boot(work, [
+            f'{executable} install /disk/a.vpk',
+            f'{executable} run hello',
+            f'{executable} install /disk/b.vpk',
+            f'{executable} run hello',
+            f'{executable} install /disk/bad.vpk',
+            f'{executable} install /disk/collision.vpk',
+            f'{executable} install /disk/b.vpk',
+            f'{executable} activate hello 1.0.0',
+            f'{executable} list',
+            'exit',
+        ], [
+            b'[VIBEPKG] installed hello 1.0.0', b'[VIBEPKG] installed hello 2.0.0',
+            b'Hallo from independent EL0 ELF!', b'[VIBEPKG] checksum mismatch',
+            b'[VIBEPKG] error -17', b'[VIBEPKG] activated hello 1.0.0', b'\nhello 1.0.0',
+        ], expected_exits=[0, 0, 0, 0, 1, 1, 0, 0, 0])
+        log = boot(work, [f'{executable} list', f'{executable} run hello', 'exit'],
+                   [b'\nhello 1.0.0'], expected_exits=[0, 0])
+        if log.count(b'Hello from independent EL0 ELF!') < 3 or b'Hallo from independent EL0 ELF!' in log:
+            raise RuntimeError('The reboot selected the wrong package version')
+
+        def contents(path):
+            target = directory / 'inspected'
+            target.unlink(missing_ok=True)
+            subprocess.run(['debugfs', '-R', f'dump {path} {target}', str(work)], check=True)
+            return target.read_bytes()
+
+        if contents('/apps/hello/active') != b'1.0.0' or contents('/apps/hello/1.0.0') != first or \
+                contents('/apps/hello/2.0.0') != second:
+            raise RuntimeError('Installed package bytes failed independent disk verification')
+        listing = subprocess.run(['debugfs', '-R', 'ls -p /apps/hello', str(work)], check=True,
+                                 capture_output=True).stdout
+        if b'3.0.0' in listing:
+            raise RuntimeError('The corrupted package left an installed executable')
+        subprocess.run(['e2fsck', '-fn', str(work)], check=True)
+        print('[VIBEPKG] PASS install, repeat install, corruption/conflict refusal, rollback and reboot')
+    sys.exit(0)
 
 if bulk_only:
     with tempfile.TemporaryDirectory(prefix='vibemach-bulk-') as tmp, socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as echo:
@@ -79,8 +249,8 @@ if bulk_only:
                 b'[SHM] PASS suspended launch, shared read-only and writable frames, reference lifetime',
                 b'[SANDBOX] PASS irreversible capability drop, disk mutation denial and child inheritance',
                 b'[NET] PASS native VirtIO Net UDP loopback through host echo (3 datagrams)',
-                b'[DESKTOP] PASS shared client surface, userspace compositor and VirtIO GPU present; input devices=2',
-                b'[DISPLAY] VirtIO GPU scanout 640x480 XRGB8888',b'[INPUT] VirtIO input online',
+                b'[DESKTOP] PASS shared client surface, userspace compositor', b'input devices=2',
+                b'[DISPLAY] VirtIO GPU scanout ',b'[INPUT] VirtIO input online',
             ],extra=['-netdev','user,id=vn0','-device','virtio-net-device,netdev=vn0','-device','virtio-gpu-device','-device','virtio-keyboard-device','-device','virtio-mouse-device'])
         finally:
             stop.set();thread.join(timeout=2)

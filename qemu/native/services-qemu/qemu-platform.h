@@ -12,7 +12,7 @@
 #define QEMU_VIO_BASE UINT64_C(0x0a000000)
 #define QEMU_VIO_END UINT64_C(0x0a004000)
 
-struct qemu_platform {
+struct vm_board {
     uint64_t ram_base, ram_size;
     struct vk_registry registry;
     struct pm_map fixed;
@@ -24,7 +24,7 @@ struct qemu_node {
     unsigned serial, rtc, virtio, memory, disabled;
 };
 
-static inline int qemu_register_node(struct qemu_platform *platform,
+static inline int qemu_register_node(struct vm_board *platform,
                                       const struct qemu_node *node, unsigned ac, unsigned sc) {
     if (node->disabled || !(node->serial || node->rtc || node->virtio || node->memory)) return 0;
     if (node->serial + node->rtc + node->virtio + node->memory != 1) return -22;
@@ -69,11 +69,13 @@ static inline int qemu_reserve_cells(struct pm_map *map, const struct fdt_event 
     return 0;
 }
 
-static inline int qemu_read_tree(struct qemu_platform *platform, const struct fdt_view *view) {
+static inline int vm_read_tree(struct vm_board *platform, const struct fdt_view *view,
+                              int (*register_node)(struct vm_board *, const struct qemu_node *,
+                                                   unsigned, unsigned)) {
     unsigned ac = 2, sc = 1;
     unsigned reserved_node = 0, reserved_ac = 0, reserved_sc = 0;
     unsigned reserved_disabled = 0;
-    struct fdt_event child_reg = {0};
+    struct fdt_event child_reg = {0}, child_size = {0};
     for (size_t i = 0; i < view->reservation_count; i++) {
         const unsigned char *entry = view->reservations + i * 16;
         int result = pm_add_range(&platform->fixed, fdt_pair(entry), fdt_pair(entry + 8));
@@ -96,15 +98,23 @@ static inline int qemu_read_tree(struct qemu_platform *platform, const struct fd
         } else if (reserved_node && event.depth == 2) {
             if (event.type == FDT_NODE) {
                 child_reg = (struct fdt_event){0};
+                child_size = (struct fdt_event){0};
                 reserved_disabled = 0;
             } else if (event.type == FDT_PROPERTY && fdt_eq(event.name, "reg")) {
                 child_reg = event;
+            } else if (event.type == FDT_PROPERTY && fdt_eq(event.name, "size")) {
+                child_size = event;
             } else if (event.type == FDT_PROPERTY && fdt_eq(event.name, "status")) {
                 int ok = fdt_string_has(&event, "okay");
                 int short_ok = fdt_string_has(&event, "ok");
                 if (ok < 0 || short_ok < 0) return -22;
                 reserved_disabled = !ok && !short_ok;
             } else if (event.type == FDT_END_NODE && !reserved_disabled) {
+                /* Dynamic reservations have no assigned physical address. */
+                if (!child_reg.data && child_size.data && reserved_sc &&
+                    child_size.length == reserved_sc * 4 &&
+                    (reserved_sc == 1 ? fdt_word(child_size.data) : fdt_pair(child_size.data)))
+                    continue;
                 int reserved = qemu_reserve_cells(&platform->fixed, &child_reg, reserved_ac, reserved_sc);
                 if (reserved) return reserved;
             }
@@ -147,12 +157,18 @@ static inline int qemu_read_tree(struct qemu_platform *platform, const struct fd
                 reserved_node = 0;
                 continue;
             }
-            int registered = qemu_register_node(platform, &node, ac, sc);
+            int registered = register_node(platform, &node, ac, sc);
             if (registered) return registered;
         }
     }
     if (result < 0) return result;
-    return platform->ram_size && platform->registry.device_count ? 0 : -19;
+    return platform->ram_size ? 0 : -19;
+}
+
+static inline int qemu_read_tree(struct vm_board *platform, const struct fdt_view *view) {
+    int result = vm_read_tree(platform, view, qemu_register_node);
+    if (result) return result;
+    return platform->registry.device_count ? 0 : -19;
 }
 
 #endif

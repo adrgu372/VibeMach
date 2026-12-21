@@ -9,10 +9,8 @@
  * CMD52/CMD53 semantics: SDIO Simplified Specification.
  */
 
-#include "../hal.h"
-#include "../../printf.h"
-#include "../../klog.h"
-#include "../../string.h"
+#include "vm-pi-driver.h"
+#include "pi-gpio.h"
 #include "sdio_arasan.h"
 
 #define BCM_PERIPH_BASE     0x3F000000
@@ -60,17 +58,6 @@
 #define CCCR_IO_ABORT       0x06
 
 #define WL_ON_GPIO          41
-#define WIFI_CLK_GPIO       43
-#define CM_GP2CTL           (BCM_PERIPH_BASE + 0x101080u)
-#define CM_GP2DIV           (BCM_PERIPH_BASE + 0x101084u)
-#define CM_PASS             0x5a000000u
-#define CM_BUSY             (1u << 7)
-#define CM_ENAB             (1u << 4)
-#define CM_OSC              1u
-#define CM_MASH1            (1u << 9)
-/* 19.2 MHz / 32768 Hz = 585 + 3840/4096. Pi Zero 2 W only. */
-#define WIFI_CLK_DIV        ((585u << 12) | 3840u)
-#define GPIO_BASE           (BCM_PERIPH_BASE + 0x200000u)
 
 static inline uint32_t rd(uint32_t reg) {
     return *(volatile uint32_t *)(uintptr_t)(SDHCI_BASE + reg);
@@ -96,39 +83,6 @@ static void delay_us(uint32_t us) {
     while ((hal_get_time_us() - start) < us) {
         __asm__ volatile("nop");
     }
-}
-
-static inline uint32_t mmio(uint32_t addr) {
-    return *(volatile uint32_t *)(uintptr_t)addr;
-}
-static inline void mmio_write(uint32_t addr, uint32_t value) {
-    *(volatile uint32_t *)(uintptr_t)addr = value;
-    barrier();
-}
-static int clock_busy(int want) {
-    uint32_t start = hal_get_time_us();
-    while (!!(mmio(CM_GP2CTL) & CM_BUSY) != want) {
-        if ((uint32_t)(hal_get_time_us() - start) >= 100000u) return -1;
-        delay_us(5);
-    }
-    return 0;
-}
-static int wifi_ref_clock(void) {
-    uint32_t old = mmio(CM_GP2CTL);
-    printf("[SDIO] GPCLK2 before ctl=%08x div=%08x\n", old, mmio(CM_GP2DIV));
-    /* Stop with existing source/MASH, then program divider while not busy. */
-    gpio_set_function(WIFI_CLK_GPIO, 0);
-    mmio_write(CM_GP2CTL, CM_PASS | (old & 0x70fu));
-    if (clock_busy(0) < 0) { printf("[SDIO] GPCLK2 stop timeout\n"); return -1; }
-    mmio_write(CM_GP2DIV, CM_PASS | WIFI_CLK_DIV);
-    mmio_write(CM_GP2CTL, CM_PASS | CM_MASH1 | CM_OSC);
-    mmio_write(CM_GP2CTL, CM_PASS | CM_MASH1 | CM_OSC | CM_ENAB);
-    if (clock_busy(1) < 0) { printf("[SDIO] GPCLK2 start timeout\n"); return -1; }
-    gpio_set_pull(WIFI_CLK_GPIO, GPIO_PULL_NONE);
-    gpio_set_function(WIFI_CLK_GPIO, 4); /* ALT0 = GPCLK2 */
-    delay_us(2000);
-    printf("[SDIO] GPCLK2 ctl=%08x div=%08x GPIO43 ALT0\n", mmio(CM_GP2CTL), mmio(CM_GP2DIV));
-    return 0;
 }
 
 static uint32_t clk_base;
@@ -181,18 +135,18 @@ static uint32_t query_emmc_clock(void) {
 
     start = hal_get_time_us();
     for (;;) {
+        if (hal_get_time_us() - start > 1000000) return 100000000;
         while (*(volatile uint32_t *)(MBOX_BASE + 0x18) & 0x40000000) {
             if (hal_get_time_us() - start > 1000000) return 100000000;
         }
         barrier();
         uint32_t resp = *(volatile uint32_t *)(MBOX_BASE + 0x00);
-        if ((resp & 0x3FFFFFFFu) == ((addr|8u) & 0x3FFFFFFFu)) break;
-        if (hal_get_time_us() - start > 1000000) return 100000000;
+        if (resp == (addr | 8)) break;
     }
     barrier();
     cache_invalidate((void *)sdio_prop, sizeof(sdio_prop));
 
-    if (sdio_prop[1] != 0x80000000 || sdio_prop[4] != 0x80000008u || sdio_prop[5] != 1 || sdio_prop[6] < 1000000u || sdio_prop[6] > 500000000u) {
+    if (sdio_prop[1] != 0x80000000 || sdio_prop[6] == 0) {
         return 100000000;
     }
     return sdio_prop[6];
@@ -229,15 +183,7 @@ static int set_clock(uint32_t target_hz) {
     wr(REG_CTRL1, ctrl1);
     delay_us(2000);
 
-    uint32_t start = hal_get_time_us();
-    while (!(rd(REG_CTRL1) & (1u << 1))) {
-        if ((uint32_t)(hal_get_time_us() - start) >= 100000u) {
-            printf("[SDIO] internal clock not stable ctrl1=%08x\n", rd(REG_CTRL1));
-            return -1;
-        }
-        delay_us(10);
-    }
-    ctrl1 = rd(REG_CTRL1) | (1u << 2);
+    ctrl1 |= (1 << 2);
     wr(REG_CTRL1, ctrl1);
     delay_us(2000);
     return 0;
@@ -461,23 +407,21 @@ int sdio_arasan_init(void) {
     sdio_ready = 0;
     sd_clk_hz = 0;
 
-    /* Hold the radio in reset while we route clock and bus. SDHOST owns
-     * the card pins in the original VibeOS; this diagnostic does not use
-     * the SD card after boot, so disconnect the competing SDHCI pin mux. */
-    gpio_set(WL_ON_GPIO, 0);
+    /* WiFi power-on reset via WL_REG_ON */
     gpio_set_function(WL_ON_GPIO, GPIO_OUTPUT);
+    gpio_set(WL_ON_GPIO, 0);
     delay_us(20000);
-    for (int pin = 48; pin <= 53; ++pin) gpio_set_function(pin, 4); /* SDHOST ALT0 */
-    if (wifi_ref_clock() < 0) return -1;
-    for (int pin = 34; pin <= 39; ++pin) gpio_set_function(pin, GPIO_ALT3);
-    gpio_set_pull(34, GPIO_PULL_NONE);
-    gpio_set_pull_mask(0xF8, 1, GPIO_PULL_UP);
     gpio_set(WL_ON_GPIO, 1);
-    delay_us(150000);
-    printf("[SDIO] FSEL3=%08x FSEL4=%08x FSEL5=%08x\n", mmio(GPIO_BASE+12), mmio(GPIO_BASE+16), mmio(GPIO_BASE+20));
-    printf("[SDIO] GPLEV1=%08x (WL_ON bit9)\n", mmio(GPIO_BASE+0x38));
+    delay_us(50000);
+
+    /* SDIO pins: GPIO 34-39 ALT3, pull-ups on CMD/DAT */
+    for (int pin = 34; pin <= 39; pin++) {
+        gpio_set_function(pin, GPIO_ALT3);
+    }
+    gpio_set_pull(34, GPIO_PULL_NONE);
+    gpio_set_pull_mask(0xF8, 1, GPIO_PULL_UP);  /* GPIO 35-39 */
+
     clk_base = query_emmc_clock();
-    printf("[SDIO] EMMC base clock %u Hz\n", clk_base);
 
     /* Controller reset */
     uint32_t ctrl1 = rd(REG_CTRL1);
@@ -507,50 +451,47 @@ int sdio_arasan_init(void) {
 
     if (set_clock(400000) < 0) return -1;
 
-    printf("[SDIO] bus %u Hz ctrl0=%08x ctrl1=%08x\n", sd_clk_hz, rd(REG_CTRL0), rd(REG_CTRL1));
+    start = hal_get_time_us();
+    while (!(rd(REG_CTRL1) & (1 << 1)) && hal_get_time_us() - start < 100000) {
+        delay_us(100);
+    }
+    ctrl1 = rd(REG_CTRL1);
+    ctrl1 |= (1 << 2);
+    wr(REG_CTRL1, ctrl1);
+    delay_us(2000);
 
     wr(REG_INTR_EN, 0);
     wr(REG_INTR, 0xFFFFFFFF);
     wr(REG_INTR_MASK, 0xFFFFFFFF);
 
     ctrl1 = rd(REG_CTRL1);
-    ctrl1 = (ctrl1 & ~(0xFu << 16)) | (0xEu << 16);
+    ctrl1 |= (0xE << 16);   /* max data timeout */
     wr(REG_CTRL1, ctrl1);
 
     /* CMD0: reset */
     if (sd_cmd(TM_CMD_INDEX(0) | TM_RSP_NONE, 0, NULL) < 0) {
-        printf("[SDIO] CMD0 failed intr=%08x stat=%08x\n", last_intr, rd(REG_STATUS));
+        printf("[SDIO] CMD0 failed\n");
         return -1;
     }
 
-    /* Probe R4 with zero OCR; then negotiate only the 3.2-3.4 V window.
-     * Bounded retries distinguish no response from card not ready. */
+    /* CMD5: IO_SEND_OP_COND, poll until I/O ready (R4 bit 31) */
+    int timeout = 100;
     uint32_t ocr = 0;
-    int got = 0;
-    for (unsigned i = 0; i < 10; ++i) {
-        if (!sd_cmd(TM_CMD_INDEX(5) | TM_RSP_48, 0, resp)) { got = 1; break; }
-        printf("[SDIO] CMD5 probe %u intr=%08x stat=%08x\n", i+1, last_intr, rd(REG_STATUS));
-        delay_us(20000);
-    }
-    if (!got) {
-        printf("[SDIO] CMD5 no response ctrl1=%08x lev=%08x\n", rd(REG_CTRL1), mmio(GPIO_BASE+0x38));
-        return -1;
-    }
-    printf("[SDIO] CMD5 R4=%08x\n", resp[0]);
-    ocr = resp[0] & 0x00300000u;
-    if (!ocr) { printf("[SDIO] No compatible 3.3V OCR\n"); return -1; }
-    int ready = 0;
-    for (unsigned i = 0; i < 100; ++i) {
-        if (!sd_cmd(TM_CMD_INDEX(5) | TM_RSP_48, ocr, resp) && (resp[0] & (1u << 31))) { ready = 1; break; }
+    while (--timeout > 0) {
+        if (sd_cmd(TM_CMD_INDEX(5) | TM_RSP_48, ocr, resp) < 0) {
+            printf("[SDIO] CMD5 failed\n");
+            return -1;
+        }
+        if (resp[0] & (1u << 31)) break;  /* R4 OCR bit 31 = power-up done */
+        ocr = (resp[0] & 0xFFFFFF) | 0x300000;
         delay_us(10000);
     }
-    if (!ready) {
-        printf("[SDIO] CMD5 ready timeout intr=%08x R4=%08x\n", last_intr, resp[0]);
+    if (timeout == 0) {
+        printf("[SDIO] CMD5 timeout (no WiFi chip?)\n");
         return -1;
     }
     uint32_t nfunc = (resp[0] >> 28) & 7;
     printf("[SDIO] CMD5 OK: OCR=0x%x, %u functions\n", resp[0] & 0xFFFFFF, nfunc);
-    klog_save("/vibeos.log");
     if (nfunc < 2) {
         printf("[SDIO] Expected at least 2 SDIO functions\n");
         return -1;

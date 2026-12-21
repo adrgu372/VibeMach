@@ -59,8 +59,12 @@ $(B)/app-%.o: $(P)/apps/%.c $(P)/apps/lib.h $(P)/apps/services-test.h $(P)/apps/
 	$(CC_ARM) $(CFLAGS) -c $< -o $@
 $(B)/app-%.elf: $(B)/app-%.o $(P)/abi/user.ld
 	$(LD_ARM) -nostdlib -T $(P)/abi/user.ld -z max-page-size=4096 $< -o $@
-$(B)/initramfs.vrf: $(B)/app-init.elf $(B)/app-sh.elf $(B)/app-hello.elf $(B)/app-service.elf $(B)/app-desktop-demo.elf $(B)/app-surface-client.elf $(P)/apps/motd.txt $(P)/mkramfs.py
-	python3 $(P)/mkramfs.py $@ /sbin/init=$(B)/app-init.elf /bin/sh=$(B)/app-sh.elf /bin/hello=$(B)/app-hello.elf /bin/service=$(B)/app-service.elf /bin/desktop-demo=$(B)/app-desktop-demo.elf /bin/surface-client=$(B)/app-surface-client.elf /etc/motd=$(P)/apps/motd.txt
+$(B)/test-tone.wav: VibeDesktopKDE/make-tone.py | $(B)
+	python3 $< $@
+$(B)/demo.y4m: VibeDesktopKDE/make-video.py | $(B)
+	python3 $< $@
+$(B)/initramfs.vrf: $(B)/demo.y4m $(B)/test-tone.wav $(B)/app-init.elf $(B)/app-sh.elf $(B)/app-hello.elf $(B)/app-service.elf $(B)/app-windowserver.elf $(B)/app-surface-client.elf $(B)/app-vibepkg.elf $(B)/app-vibesettings.elf $(B)/app-nslookup.elf $(B)/app-httpget.elf $(B)/app-sshd.elf $(B)/app-vibeutils.elf $(B)/app-vibecalc.elf $(B)/app-desktop.elf $(P)/apps/motd.txt $(P)/mkramfs.py
+	python3 $(P)/mkramfs.py $@ /sbin/init=$(B)/app-init.elf /bin/sh=$(B)/app-sh.elf /bin/hello=$(B)/app-hello.elf /bin/service=$(B)/app-service.elf /sbin/windowserver=$(B)/app-windowserver.elf /bin/surface-client=$(B)/app-surface-client.elf /bin/vibepkg=$(B)/app-vibepkg.elf /bin/vibesettings=$(B)/app-vibesettings.elf /bin/nslookup=$(B)/app-nslookup.elf /bin/httpget=$(B)/app-httpget.elf /bin/sshd=$(B)/app-sshd.elf /bin/vibeutils=$(B)/app-vibeutils.elf /bin/vibecalc=$(B)/app-vibecalc.elf /bin/desktop=$(B)/app-desktop.elf /etc/motd=$(P)/apps/motd.txt /etc/test-tone.wav=$(B)/test-tone.wav /etc/demo.y4m=$(B)/demo.y4m
 .PHONY: vfs-test
 host-test: vfs-test
 vfs-test: $(B)/vfs-test $(B)/initramfs.vrf
@@ -151,8 +155,8 @@ test-io-cancel: test-prerequisites $(B)/io-cancel-test.img disk
 	@cat $(B)/io-cancel.log
 $(B)/main-io-cancel-test.o: $(P)/main.c $(wildcard $(P)/*.h) $(wildcard $(P)/abi/*.h) $(P)/Makefile VERSION | $(B)
 	$(CC_ARM) $(CFLAGS) -DVM_IO_CANCEL_TEST=1 -c $< -o $@
-$(B)/io-cancel-ramfs.vrf: $(B)/app-init.elf $(B)/app-sh.elf $(B)/app-hello.elf $(B)/app-service.elf $(B)/app-io-cancel.elf $(B)/app-orphan.elf $(B)/app-ports-fixture.elf $(B)/app-file-fixture.elf $(B)/app-posix-fixture.elf $(B)/app-pty-echo.elf $(B)/app-runtime-fixture.elf $(B)/app-runtime-child.elf $(B)/app-net-fixture.elf $(B)/app-desktop-demo.elf $(B)/app-surface-client.elf $(P)/apps/motd.txt $(P)/mkramfs.py
-	python3 $(P)/mkramfs.py $@ /sbin/init=$(B)/app-init.elf /bin/sh=$(B)/app-sh.elf /bin/hello=$(B)/app-hello.elf /bin/service=$(B)/app-service.elf /bin/io-cancel=$(B)/app-io-cancel.elf /bin/orphan=$(B)/app-orphan.elf /bin/ports-fixture=$(B)/app-ports-fixture.elf /bin/file-fixture=$(B)/app-file-fixture.elf /bin/posix-fixture=$(B)/app-posix-fixture.elf /bin/pty-echo=$(B)/app-pty-echo.elf /bin/runtime-fixture=$(B)/app-runtime-fixture.elf /bin/runtime-child=$(B)/app-runtime-child.elf /bin/net-fixture=$(B)/app-net-fixture.elf /bin/desktop-demo=$(B)/app-desktop-demo.elf /bin/surface-client=$(B)/app-surface-client.elf /etc/motd=$(P)/apps/motd.txt
+$(B)/io-cancel-ramfs.vrf: $(B)/app-init.elf $(B)/app-sh.elf $(B)/app-hello.elf $(B)/app-service.elf $(B)/app-io-cancel.elf $(B)/app-orphan.elf $(B)/app-ports-fixture.elf $(B)/app-file-fixture.elf $(B)/app-posix-fixture.elf $(B)/app-pty-echo.elf $(B)/app-runtime-fixture.elf $(B)/app-runtime-child.elf $(B)/app-net-fixture.elf $(B)/app-windowserver.elf $(B)/app-surface-client.elf $(B)/app-vibepkg.elf $(B)/app-vibesettings.elf $(B)/app-desktop.elf $(P)/apps/motd.txt $(P)/mkramfs.py
+	python3 $(P)/mkramfs.py $@ /sbin/init=$(B)/app-init.elf /bin/sh=$(B)/app-sh.elf /bin/hello=$(B)/app-hello.elf /bin/service=$(B)/app-service.elf /bin/io-cancel=$(B)/app-io-cancel.elf /bin/orphan=$(B)/app-orphan.elf /bin/ports-fixture=$(B)/app-ports-fixture.elf /bin/file-fixture=$(B)/app-file-fixture.elf /bin/posix-fixture=$(B)/app-posix-fixture.elf /bin/pty-echo=$(B)/app-pty-echo.elf /bin/runtime-fixture=$(B)/app-runtime-fixture.elf /bin/runtime-child=$(B)/app-runtime-child.elf /bin/net-fixture=$(B)/app-net-fixture.elf /sbin/windowserver=$(B)/app-windowserver.elf /bin/surface-client=$(B)/app-surface-client.elf /bin/vibepkg=$(B)/app-vibepkg.elf /bin/vibesettings=$(B)/app-vibesettings.elf /bin/desktop=$(B)/app-desktop.elf /etc/motd=$(P)/apps/motd.txt
 $(B)/payload-io-cancel.o: $(P)/payload.S $(B)/worker.elf $(B)/io-cancel-ramfs.vrf | $(B)
 	$(CC_ARM) $(CFLAGS) -DVM_INITRAMFS_IMAGE='"$(B)/io-cancel-ramfs.vrf"' -c $< -o $@
 $(B)/io-cancel-test.elf: $(B)/boot.o $(B)/main-io-cancel-test.o $(B)/native_entry.o $(B)/payload-io-cancel.o $(P)/linker.ld
@@ -373,23 +377,23 @@ $(B)/termios-test: $(P)/termios-test.c $(P)/services.h $(P)/abi/process_calls.h 
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation $< -o $@
 $(B)/runtime-test: $(P)/runtime-test.c sdk/src/heap.c sdk/src/format.c sdk/src/env.c sdk/src/strings.c sdk/include/vibe/libc.h | $(B)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -fno-builtin -I$(P) -Isdk/include $(filter %.c,$^) -o $@
-$(B)/net-test: $(P)/net-test.c $(P)/net.h $(P)/abi/network_calls.h | $(B)
+$(B)/net-test: $(P)/net-test.c $(P)/net.h $(P)/tcp.h $(P)/dhcp.h $(P)/abi/network_calls.h | $(B)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation $< -o $@
 host-test: bulk-host-test
 $(B)/app-sh.elf: $(B)/app-sh.o $(B)/sdk-strings.o $(P)/abi/user.ld
 	$(LD_ARM) -nostdlib -T $(P)/abi/user.ld -z max-page-size=4096 $(filter %.o,$^) -o $@
 
-$(B)/sdk-ui.o: sdk/src/ui.c sdk/include/vibe/ui.h | $(B)
+$(B)/sdk-ui.o: sdk/src/ui.c sdk/include/vibe/ui.h sdk/src/ui-font.h | $(B)
 	$(CC_ARM) $(SDK_CFLAGS) -c $< -o $@
 $(B)/libvibeui.a: $(B)/sdk-ui.o
 	$(AR_ARM) rcs $@ $^
 sdk: $(B)/libvibeui.a
-BULK_APPS := runtime-fixture runtime-child net-fixture desktop-demo surface-client
+BULK_APPS := runtime-fixture runtime-child net-fixture windowserver surface-client vibepkg vibesettings
 $(addprefix $(B)/app-,$(addsuffix .o,$(BULK_APPS))): $(B)/app-%.o: $(P)/apps/%.c $(P)/apps/lib.h $(wildcard sdk/include/vibe/*.h) $(wildcard $(P)/abi/*.h) | $(B)
 	$(CC_ARM) $(SDK_CFLAGS) -c $< -o $@
 $(addprefix $(B)/app-,$(addsuffix .elf,$(BULK_APPS))): $(B)/app-%.elf: $(B)/app-%.o $(B)/crt-arm64.o $(B)/libvibe.a $(B)/libvibeui.a $(P)/abi/user.ld
-	$(LD_ARM) -nostdlib -T $(P)/abi/user.ld -z max-page-size=4096 $(filter %.o %.a,$^) -o $@
-$(B)/ui-test: $(P)/ui-test.c $(P)/gpu-wire.h $(P)/input.h sdk/src/ui.c sdk/include/vibe/ui.h | $(B)
+	$(LD_ARM) -nostdlib $(NATIVE_APP_LDFLAGS) -T $(P)/abi/user.ld -z max-page-size=4096 $(filter %.o %.a,$^) -o $@
+$(B)/ui-test: $(P)/ui-test.c $(P)/gpu-wire.h $(P)/input.h sdk/src/ui.c sdk/include/vibe/ui.h sdk/src/ui-font.h | $(B)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation -Isdk/include $(filter %.c,$^) -o $@
 .PHONY: ui-test
 ui-test: $(B)/ui-test
@@ -400,3 +404,108 @@ host-test: ui-test
 test-bulk: test-prerequisites $(B)/io-cancel-test.img disk
 	python3 $(P)/qemu-test.py "$(QEMU)" $(B)/io-cancel-test.img $(B)/disk.ext4 --bulk
 test-all: test-bulk
+
+UPDATE_CRYPTO := vendor/monocypher
+UPDATE_CRYPTO_HEADERS := $(wildcard $(UPDATE_CRYPTO)/*.h)
+$(B)/app-vibepkg.o: private SDK_CFLAGS += -I$(UPDATE_CRYPTO)
+$(B)/app-vibepkg.o: $(P)/apps/pkg-v2.h $(P)/apps/pkg-v2-fs.h $(P)/apps/pkg-v3.h $(P)/apps/pkg-fetch.h $(P)/apps/pkg-sha256.h $(UPDATE_CRYPTO_HEADERS)
+$(B)/app-vibepkg.elf: private NATIVE_APP_LDFLAGS := --gc-sections
+$(B)/app-vibepkg.elf: $(B)/monocypher.o $(B)/monocypher-ed25519.o
+$(B)/monocypher.o $(B)/monocypher-ed25519.o: $(B)/%.o: $(UPDATE_CRYPTO)/%.c $(UPDATE_CRYPTO_HEADERS) $(P)/Makefile | $(B)
+	$(CC_ARM) $(SDK_CFLAGS) -ffunction-sections -fdata-sections -c $< -o $@
+
+.PHONY: test-vibepkg
+test-vibepkg: test-prerequisites all disk $(B)/app-hello.elf
+	python3 $(P)/qemu-test.py "$(QEMU)" $(B)/kernel.img $(B)/disk.ext4 --vibepkg $(B)/app-hello.elf
+
+test-all: test-vibepkg
+
+$(B)/app-windowserver.o $(B)/app-vibesettings.o: $(P)/apps/desktop-settings.h
+
+.PHONY: test-vibesettings
+test-vibesettings: test-prerequisites all disk ui-test
+	python3 $(P)/qemu-test.py "$(QEMU)" $(B)/kernel.img $(B)/disk.ext4 --vibesettings
+
+test-all: test-vibesettings
+
+.PHONY: test-vibeupdate
+test-vibeupdate: test-prerequisites all disk $(B)/app-hello.elf
+	python3 $(P)/qemu-test.py "$(QEMU)" $(B)/kernel.img $(B)/disk.ext4 --vibeupdate $(B)/app-hello.elf
+
+test-all: test-vibeupdate
+
+# Shared-kernel Full HD desktop, native user process, no disk install needed.
+$(B)/app-desktop.o: VibeDesktopKDE/desktop.c $(wildcard VibeDesktopKDE/*.h) $(wildcard sdk/include/vibe/*.h) $(wildcard $(P)/abi/*.h) | $(B)
+	$(CC_ARM) $(SDK_CFLAGS) -c $< -o $@
+$(B)/app-desktop.elf: $(B)/app-desktop.o $(B)/crt-arm64.o $(B)/libvibe.a $(B)/libvibeui.a VibeDesktopKDE/desktop.ld
+	$(LD_ARM) -nostdlib -T VibeDesktopKDE/desktop.ld -z max-page-size=4096 $(filter %.o %.a,$^) -o $@
+
+$(B)/app-sh.o: $(P)/apps/shell-text.h
+$(B)/shell-text-test: $(P)/shell-text-test.c $(P)/apps/shell-text.h $(P)/argv.h | $(B)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation -I$(P) $< -o $@
+.PHONY: shell-text-test
+shell-text-test: $(B)/shell-text-test
+	$(B)/shell-text-test
+host-test: shell-text-test
+
+.PHONY: test-desktop-preview
+test-desktop-preview: test-prerequisites all
+	QEMU_CORES=4 QEMU_MEMORY=512M python3 $(P)/qemu-test.py "$(QEMU)" $(B)/kernel.img prebuilt/v0.16.0/disk.ext4 --desktop-preview
+
+$(B)/app-nslookup.o: $(P)/apps/nslookup.c $(P)/apps/dns-wire.h $(wildcard $(P)/abi/*.h) $(wildcard sdk/include/vibe/*.h) | $(B)
+	$(CC_ARM) $(CFLAGS) -Isdk/include -c $< -o $@
+$(B)/app-nslookup.elf: $(B)/app-nslookup.o $(B)/crt-arm64.o $(B)/libvibe.a $(P)/abi/user.ld
+	$(LD_ARM) -nostdlib -T $(P)/abi/user.ld -z max-page-size=4096 $(filter %.o %.a,$^) -o $@
+
+$(B)/app-vibecalc.o: $(P)/apps/vibecalc.c $(P)/apps/calc-model.h $(wildcard sdk/include/vibe/*.h) $(wildcard $(P)/abi/*.h) | $(B)
+	$(CC_ARM) $(SDK_CFLAGS) -c $< -o $@
+$(B)/app-vibecalc.elf: $(B)/app-vibecalc.o $(B)/crt-arm64.o $(B)/libvibe.a $(B)/libvibeui.a $(P)/abi/user.ld
+	$(LD_ARM) -nostdlib -T $(P)/abi/user.ld -z max-page-size=4096 $(filter %.o %.a,$^) -o $@
+
+$(B)/app-httpget.o: $(P)/apps/httpget.c $(wildcard $(P)/abi/*.h) $(wildcard sdk/include/vibe/*.h) | $(B)
+	$(CC_ARM) $(SDK_CFLAGS) -c $< -o $@
+$(B)/app-httpget.elf: $(B)/app-httpget.o $(B)/crt-arm64.o $(B)/libvibe.a $(P)/abi/user.ld
+	$(LD_ARM) -nostdlib -T $(P)/abi/user.ld -z max-page-size=4096 $(filter %.o %.a,$^) -o $@
+.PHONY: tcp-test
+tcp-test: $(B)/tcp-test
+	$(B)/tcp-test
+$(B)/tcp-test: $(P)/tcp-test.c $(P)/tcp.h $(P)/dhcp.h $(P)/net.h $(P)/abi/network_calls.h | $(B)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation $< -o $@
+host-test: tcp-test
+
+.PHONY: dhcp-test
+dhcp-test: $(B)/dhcp-test
+	$(B)/dhcp-test
+$(B)/dhcp-test: $(P)/dhcp-test.c $(P)/dhcp.h $(P)/tcp.h $(P)/net.h $(P)/abi/network_calls.h | $(B)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation $< -o $@
+host-test: dhcp-test
+
+$(B)/app-vibeutils.o: $(P)/apps/vibeutils.c $(P)/apps/coreutils.h $(P)/apps/pkg-sha256.h $(wildcard $(P)/abi/*.h) $(wildcard sdk/include/vibe/*.h) | $(B)
+	$(CC_ARM) $(SDK_CFLAGS) -c $< -o $@
+$(B)/app-vibeutils.elf: $(B)/app-vibeutils.o $(B)/crt-arm64.o $(B)/libvibe.a $(P)/abi/user.ld
+	$(LD_ARM) -nostdlib -T $(P)/abi/user.ld -z max-page-size=4096 $(filter %.o %.a,$^) -o $@
+
+.PHONY: coreutils-test httpget-test
+coreutils-test: $(B)/vibeutils-test
+	$(B)/vibeutils-test
+$(B)/vibeutils-test: $(P)/vibeutils-test.c $(P)/apps/vibeutils.c $(P)/apps/pkg-sha256.h | $(B)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isdk/include -I$(P) $< -o $@
+httpget-test: $(B)/httpget-test
+	$(B)/httpget-test
+$(B)/httpget-test: $(P)/httpget-test.c $(P)/apps/httpget.c | $(B)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isdk/include -I$(P) $< -o $@
+host-test: coreutils-test httpget-test
+
+$(B)/app-sshd.o: $(P)/apps/sshd.c $(P)/apps/sftp-mini.h $(P)/apps/ssh-sha256.h $(UPDATE_CRYPTO_HEADERS) $(wildcard $(P)/abi/*.h) $(wildcard sdk/include/vibe/*.h) | $(B)
+	$(CC_ARM) $(SDK_CFLAGS) -I$(UPDATE_CRYPTO) -ffunction-sections -fdata-sections -c $< -o $@
+$(B)/app-sshd.elf: $(B)/app-sshd.o $(B)/crt-arm64.o $(B)/libvibe.a $(B)/monocypher.o $(B)/monocypher-ed25519.o $(P)/abi/user.ld
+	$(LD_ARM) -nostdlib --gc-sections -T $(P)/abi/user.ld -z max-page-size=4096 $(filter %.o %.a,$^) -o $@
+
+$(B)/app-vpkg2.elf: $(B)/app-vibepkg.o $(B)/crt-arm64.o $(B)/libvibe.a $(B)/monocypher.o $(B)/monocypher-ed25519.o ports/tinycc/bootstrap/extended.ld
+	$(LD_ARM) -nostdlib --gc-sections -T ports/tinycc/bootstrap/extended.ld -z max-page-size=4096 $(filter %.o %.a,$^) -o $@
+
+# Full-HD Pi desktop; same ABI as QEMU.
+$(B)/app-desktop-pi.o: VibeDesktopKDE/desktop.c $(wildcard VibeDesktopKDE/*.h) $(wildcard sdk/include/vibe/*.h) $(wildcard $(P)/abi/*.h) | $(B)
+	$(CC_ARM) $(SDK_CFLAGS) -DVM_PI_DESKTOP -DSCREEN_WIDTH=1920 -DSCREEN_HEIGHT=1080 -c $< -o $@
+$(B)/app-desktop-pi.elf: $(B)/app-desktop-pi.o $(B)/crt-arm64.o $(B)/libvibe.a $(B)/libvibeui.a VibeDesktopKDE/desktop.ld
+	$(LD_ARM) -nostdlib -T VibeDesktopKDE/desktop.ld -z max-page-size=4096 $(filter %.o %.a,$^) -o $@

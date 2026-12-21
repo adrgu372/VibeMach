@@ -19,11 +19,14 @@ The standard build requires a GNU AArch64 cross-toolchain and Python 3. Tests al
 require QEMU, e2fsck, and debugfs. Build products and logs are under
 `build/services-qemu/`. Tests use generated or disposable copies of disk images.
 
-The Pi port sources under `ports/pi/` are separate from the QEMU kernel.
+The shared Pi target builds the same native kernel and userspace with a
+BCM2837 platform layer. Build it with `make TARGET=pi` and run the
+emulator suite from the [Pi port instructions](ports/pi/README.md).
 `make check-pi-v3d` cross-compiles the VideoCore IV driver and runs its
-control-list tests on the host. See [status](STATUS.md) and [roadmap](ROADMAP.md).
+control-list tests on the host. See [status](STATUS.md) and the
+[system roadmap](../docs/ROADMAP.md).
 
-## 0.16.0 experimental bulk candidate
+## 0.16.0 import checkpoint
 
 The user confirmed `[ALL] PASS VibeMach 0.14.8 QEMU + Linux filesystem checks`.
 This batch starts several roadmap areas together: native CRT and arguments,

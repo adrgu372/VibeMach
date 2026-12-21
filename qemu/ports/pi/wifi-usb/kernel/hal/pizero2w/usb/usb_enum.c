@@ -8,9 +8,7 @@
 #include "dwc2_core.h"
 #include "usb_hid.h"
 #include "dwc2_regs.h"
-#include "../../hal.h"
-#include "../../../printf.h"
-#include "../../../string.h"
+#include "vm-pi-driver.h"
 
 // ============================================================================
 // Standard Device Requests
@@ -567,6 +565,7 @@ static int usb_enumerate_device_at(int parent_addr, int port, int speed) {
             .wLength = 0
         };
         ret = usb_control_transfer(new_addr, &set_protocol, NULL, 0, 0);
+        dev->mouse_boot_protocol = ret >= 0;
         if (ret < 0) {
             usb_info("[USB] Mouse SET_PROTOCOL(iface=%d) failed: %d\n", mouse_interface, ret);
         } else {

@@ -1,4 +1,4 @@
-/* QEMU virt direct boot, ARM64 Image header, no Raspberry Pi boot changes. */
+/* ARM64 Image header used by QEMU direct boot and Raspberry Pi firmware. */
 .section .text.boot,"ax"
 .global _start
 _start:
@@ -11,8 +11,14 @@ _start:
     .word 0x644d5241
     .word 0
 primary:
-    mov x19,x0 /* QEMU passes the physical DTB address in x0. */
+    mov x19,x0 /* The bootloader passes the physical DTB address in x0. */
     msr daifset,#15
+#ifdef VM_TARGET_PI
+    /* A firmware stub may enter the primary and secondary cores at EL2. */
+    adr x15,.Lpi_primary
+    b .Lpi_el1
+.Lpi_primary:
+#endif
     mrs x0,CurrentEL
     cmp x0,#4
     b.ne halt
@@ -27,6 +33,11 @@ primary:
 .global secondary_entry
 secondary_entry:
     msr daifset,#15
+#ifdef VM_TARGET_PI
+    adr x15,.Lpi_secondary
+    b .Lpi_el1
+.Lpi_secondary:
+#endif
     mrs x0,mpidr_el1
     and x0,x0,#255
 setup:
@@ -51,6 +62,30 @@ setup:
 halt:
     wfe
     b halt
+#ifdef VM_TARGET_PI
+.Lpi_el1:
+    mrs x0,CurrentEL
+    cmp x0,#4
+    b.eq .Lpi_entered
+    cmp x0,#8
+    b.ne halt
+    mov x0,#(1 << 31)
+    msr hcr_el2,x0
+    mov x0,#3
+    msr cnthctl_el2,x0
+    msr cntvoff_el2,xzr
+    ldr x0,=0x33ff
+    msr cptr_el2,x0
+    ldr x0,=0x30d00800
+    msr sctlr_el1,x0
+    mov x0,#0x3c5
+    msr spsr_el2,x0
+    adr x0,.Lpi_entered
+    msr elr_el2,x0
+    eret
+.Lpi_entered:
+    br x15
+#endif
 .balign 2048
 vectors:
 .macro vec handler

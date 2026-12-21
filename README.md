@@ -43,7 +43,7 @@ See [release notes](RELEASE-NOTES.md) and [SHA-256 checksums](SHA256SUMS).
 
 Host tests passed for the desktop/VT terminal, dynamic Notepad, PTY/termios, coreutils applets and shell resolution. QEMU developer and Unix suites passed. The Raspberry Pi image passed the `raspi3ap` acceptance test for default desktop, USB keyboard shortcut to console, interactive Dash, Nano save/readback, chmod/ext4 permissions, VibeAgent config/OpenSSL initialization, VibeWeb rendering and clean shutdown, and it was verified through the desktop terminal with `dash -i`. V3D 2D compositing is still future work and WebP remains unsupported in the browser.
 
-The original root-level `qemu/`, `raspberry-pi/`, `legacy/`, `docs/` and `tools/` directories are preserved as the earlier public checkpoint (QEMU 0.16.0 and Pi 0.2.2); they are **not** the 0.5.9 source tree. Existing tags and Git history are retained.
+The root-level `qemu/` and `raspberry-pi/` directories now contain the 0.5.9 QEMU kernel/desktop/ports sources and the Raspberry Pi Zero 2 W source, boot files and kernel. The `legacy/`, `docs/` and `tools/` directories are preserved from the earlier public checkpoint; existing tags and Git history are retained.
 
 ### License and limitations
 

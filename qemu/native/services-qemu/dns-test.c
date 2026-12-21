@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "apps/dns-wire.h"
+static unsigned rr(uint8_t *p,unsigned at,unsigned owner,unsigned type,const uint8_t *data,unsigned len){p[at++]=(uint8_t)(0xc0|(owner>>8));p[at++]=(uint8_t)owner;dns_w16(p+at,type);dns_w16(p+at+2,1);memset(p+at+4,0,4);dns_w16(p+at+8,len);at+=10;memcpy(p+at,data,len);return at+len;}
+int main(void){uint8_t p[DNS_MAX];uint32_t addr[4];int q=dns_query(p,sizeof(p),0x1234,"example.org");assert(q==29);assert(!memcmp(p+12,"\007example\003org\000",13));p[2]=0x81;p[3]=0x80;p[7]=1;const uint8_t ip[]={1,2,3,4};unsigned n=rr(p,(unsigned)q,12,1,ip,4);assert(dns_answer(p,n,0x1234,"Example.org",addr,4)==1&&addr[0]==0x01020304);assert(dns_answer(p,n,0x1235,"example.org",addr,4)==-74);assert(dns_answer(p,n,0x1234,"other.org",addr,4)==-74);assert(dns_answer(p,n-1,0x1234,"example.org",addr,4)==-74);p[2]|=2;assert(dns_answer(p,n,0x1234,"example.org",addr,4)==-90);p[2]&=~2;p[q+1]=(uint8_t)q;assert(dns_answer(p,n,0x1234,"example.org",addr,4)==-74);p[q+1]=12;
+ const uint8_t alias[]={3,'w','w','w',0xc0,12};p[7]=2;n=rr(p,(unsigned)q,12,5,alias,sizeof(alias));n=rr(p,n,(unsigned)q+12,1,ip,4);assert(dns_answer(p,n,0x1234,"example.org",addr,4)==1&&addr[0]==0x01020304);p[q+13]='x';assert(dns_answer(p,n,0x1234,"example.org",addr,4)==1);p[7]=1;assert(dns_answer(p,n,0x1234,"example.org",addr,4)==-2);assert(dns_query(p,sizeof(p),1,"a..b")==-22);assert(dns_query(p,sizeof(p),1,"a.")==-22);puts("[DNS] PASS A/CNAME, compressed name bounds, wrong ID/question, malformed/truncated response, invalid query");return 0;}

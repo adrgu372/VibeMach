@@ -13,8 +13,7 @@
 #include "dwc2_regs.h"
 #include "usb_enum.h"
 #include "usb_hid.h"
-#include "../../hal.h"
-#include "../../../printf.h"
+#include "vm-pi-driver.h"
 
 // IRQ number for USB on Pi
 #define IRQ_VC_USB  17  // VideoCore bank1 IRQ 9
@@ -88,10 +87,9 @@ static void usb_service_root(void) {
 }
 
 void hal_usb_service(void) {
-    // Control transfers use the shared channel 0 and may sleep. Serialize
-    // callers across the foreground processes and skip interrupt context.
+    // The VibeMach platform calls this only from the CPU0 worker context.
     uint64_t flags = usb_irq_save();
-    if ((flags & (1u << 7)) || !usb_state.initialized || service_running) {
+    if (!usb_state.initialized || service_running) {
         usb_irq_restore(flags);
         return;
     }

@@ -1,3 +1,14 @@
+# 0.16.6-browser-kernel (experimental 0.5.4 source checkpoint)
+
+- Process pending signals distinct from per-pthread pending signals; process
+  job-control/kill and thread-directed SIGPIPE; guest conformance pending.
+- Process umask, journaled regular-file mode/ownership, chmod, and local
+  socket peer credentials; single-user compatibility profile, not a sandbox.
+- QEMU slot masks widened to 64 bits, 16 process slots, 31 secondary pthread
+  slots and 192 MiB anonymous VA. The Pi resource profile keeps old bounds.
+- New host and guest acceptance probes; host tests pass, ARM64 build/boot
+  not executed. See browser-port/CONTINUARE.md in distribution root.
+
 # 0.16.0 (experimental bulk candidate)
 
 - Native initial stack, CRT, shell argument parsing, environment, heap and

@@ -9,12 +9,11 @@
  */
 
 #include "usb_hid.h"
+#include "mouse_packet.h"
 #include "usb_transfer.h"
 #include "dwc2_core.h"
 #include "dwc2_regs.h"
-#include "../../hal.h"
-#include "../../../printf.h"
-#include "../../../string.h"
+#include "vm-pi-driver.h"
 
 // ============================================================================
 // Debug Statistics (safe counters, no printf in ISR)
@@ -60,10 +59,12 @@ static kbd_ring_t kbd_ring = {0};
 // ============================================================================
 
 #define MOUSE_RING_SIZE 32
-#define MOUSE_REPORT_SIZE 8  // Boot protocol mouse: 3 bytes min, but some send more
+#define MOUSE_REPORT_SIZE 8  // DMA padding for boot-compatible reports
+#define MOUSE_NORMALIZED_SIZE 4
 
 typedef struct {
-    uint8_t reports[MOUSE_RING_SIZE][MOUSE_REPORT_SIZE];
+    uint8_t reports[MOUSE_RING_SIZE][MOUSE_NORMALIZED_SIZE];
+    uint8_t lengths[MOUSE_RING_SIZE];
     volatile int head;  // ISR writes here (producer)
     volatile int tail;  // Consumer reads here
 } mouse_ring_t;
@@ -71,10 +72,11 @@ typedef struct {
 static mouse_ring_t mouse_ring = {0};
 
 // Push a report to the mouse ring buffer (called from ISR)
-static inline void mouse_ring_push(const uint8_t *report) {
+static inline void mouse_ring_push(const uint8_t *report,unsigned n) {
     int next = (mouse_ring.head + 1) % MOUSE_RING_SIZE;
     if (next != mouse_ring.tail) {  // Not full
-        memcpy(mouse_ring.reports[mouse_ring.head], report, MOUSE_REPORT_SIZE);
+        memcpy(mouse_ring.reports[mouse_ring.head], report, MOUSE_NORMALIZED_SIZE);
+        mouse_ring.lengths[mouse_ring.head]=(uint8_t)n;
         mouse_ring.head = next;
     }
 }
@@ -84,9 +86,10 @@ static inline int mouse_ring_pop(uint8_t *report) {
     if (mouse_ring.head == mouse_ring.tail) {
         return 0;  // Empty
     }
-    memcpy(report, mouse_ring.reports[mouse_ring.tail], MOUSE_REPORT_SIZE);
+    unsigned n=mouse_ring.lengths[mouse_ring.tail];
+    memcpy(report, mouse_ring.reports[mouse_ring.tail], MOUSE_NORMALIZED_SIZE);
     mouse_ring.tail = (mouse_ring.tail + 1) % MOUSE_RING_SIZE;
-    return 1;
+    return (int)n;
 }
 
 // Push a report to the ring buffer (called from ISR)
@@ -126,6 +129,8 @@ static int keyboard_low_speed;
 // Data toggle for mouse interrupt endpoint
 static int mouse_data_toggle;
 static int mouse_low_speed;
+static int mouse_boot_protocol;
+static unsigned mouse_wire_length,mouse_logged;
 
 // Behind a translator, both split phases are timed in foreground context.
 static uint32_t keyboard_route;
@@ -214,12 +219,15 @@ static void usb_keyboard_received(void) {
     }
 }
 
-static void usb_mouse_received(void) {
+static void usb_mouse_received(unsigned actual) {
     mouse_data_toggle = !mouse_data_toggle;
-    uint32_t remaining = HCTSIZ(2) & HCTSIZ_XFERSIZE_MASK;
-    if (remaining <= (uint32_t)(usb_state.mouse_mps - 3)) {
-        invalidate_data_cache_range((uintptr_t)mouse_dma_buffer, MOUSE_REPORT_SIZE);
-        mouse_ring_push(mouse_dma_buffer);
+    if(actual<3 || actual>(unsigned)usb_state.mouse_mps) return;
+    invalidate_data_cache_range((uintptr_t)mouse_dma_buffer, actual);
+    uint8_t report[MOUSE_NORMALIZED_SIZE];
+    unsigned n=usb_mouse_normalize(mouse_dma_buffer,actual,mouse_boot_protocol,report);
+    if(n){
+        mouse_wire_length=actual;
+        mouse_ring_push(report,n);
         debug_stats.mouse_data_count++;
     }
 }
@@ -260,7 +268,11 @@ void usb_irq_handler(void) {
                 kbd_transfer_pending = 0;
             } else {
                 debug_stats.mouse_irq_count++;
-                if (received) usb_mouse_received();
+                if (received) {
+                    unsigned remaining=HCTSIZ(2)&HCTSIZ_XFERSIZE_MASK;
+                    unsigned mps=(unsigned)usb_state.mouse_mps;
+                    usb_mouse_received(remaining<=mps?mps-remaining:0);
+                }
                 else if (flags & HCINT_NAK) debug_stats.mouse_nak_count++;
                 else if (errors) debug_stats.mouse_error_count++;
                 mouse_transfer_pending = 0;
@@ -305,6 +317,8 @@ static void usb_hid_refresh_channel(int mouse) {
         mouse_ring.tail = mouse_ring.head;
         mouse_release_pending |= was_active;
         mouse_data_toggle = 0;
+        mouse_boot_protocol = 0;
+        mouse_wire_length=mouse_logged=0;
         mouse_route = 0;
     } else {
         kbd_transfer_pending = 0;
@@ -327,6 +341,7 @@ static void usb_hid_refresh_channel(int mouse) {
         if (mouse) {
             usb_state.mouse_ep = dev->mouse.number;
             usb_state.mouse_mps = dev->mouse.max_packet_size;
+            mouse_boot_protocol = dev->mouse_boot_protocol;
             mouse_low_speed = dev->speed == USB_SPEED_LOW;
             usb_state.mouse_interval = dev->mouse.interval;
             mouse_route = route;
@@ -379,7 +394,7 @@ static void usb_hid_poll_split(int mouse) {
     uint64_t flags = usb_irq_save();
     if (usb_state.device_connected) {
         if (mouse) {
-            if (rc >= 0) usb_mouse_received();
+            if (rc >= 0) usb_mouse_received((unsigned)rc);
             else if (rc == USB_SPLIT_NO_DATA) debug_stats.mouse_nak_count++;
             else debug_stats.mouse_error_count++;
         } else {
@@ -419,7 +434,6 @@ void hal_usb_keyboard_tick(void) {
 // Poll keyboard for HID report (non-blocking)
 // Returns number of bytes if data available, 0 if none, -1 on error
 int hal_usb_keyboard_poll(uint8_t *report, int report_len) {
-    hal_usb_service();
     if (report_len <= 0) return 0;
     int len = report_len < 8 ? report_len : 8;
     uint64_t flags = usb_irq_save();
@@ -454,15 +468,14 @@ int hal_usb_keyboard_poll(uint8_t *report, int report_len) {
 // Poll mouse for HID report (non-blocking)
 // Returns number of bytes if data available, 0 if none, -1 on error
 int hal_usb_mouse_poll(uint8_t *report, int report_len) {
-    hal_usb_service();
     if (report_len <= 0) return 0;
-    int len = report_len < MOUSE_REPORT_SIZE ? report_len : MOUSE_REPORT_SIZE;
+    int len = report_len < MOUSE_NORMALIZED_SIZE ? report_len : MOUSE_NORMALIZED_SIZE;
     uint64_t flags = usb_irq_save();
     if (mouse_release_pending) {
         mouse_release_pending = 0;
         usb_irq_restore(flags);
         memset(report, 0, len);
-        return len;
+        return len<3?len:3;
     }
     if (!usb_state.initialized || !usb_state.device_connected) {
         usb_irq_restore(flags);
@@ -475,10 +488,15 @@ int hal_usb_mouse_poll(uint8_t *report, int report_len) {
     }
 
     // Pop from ring buffer
-    uint8_t ring_report[MOUSE_REPORT_SIZE];
+    uint8_t ring_report[MOUSE_NORMALIZED_SIZE];
     int received = mouse_ring_pop(ring_report);
+    unsigned wire=mouse_wire_length, log=received&&!mouse_logged;
+    if(log)mouse_logged=1;
     usb_irq_restore(flags);
     if (received) {
+        if(log)printf("[USB] Mouse reports: wire=%u normalized=%d boot=%d\n",
+                      wire,received,mouse_boot_protocol);
+        if(len>received)len=received;
         memcpy(report, ring_report, len);
         return len;
     }

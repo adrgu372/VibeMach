@@ -8,6 +8,7 @@ struct vui_surface {uint32_t *pixels;unsigned width,height,stride;};
 struct vui_rect {int32_t x,y,w,h;};
 int vui_fill(struct vui_surface *,struct vui_rect,uint32_t);
 int vui_blend(struct vui_surface *,const struct vui_surface *,int32_t,int32_t,unsigned);
+int vui_text(struct vui_surface *,int32_t,int32_t,const char *,uint32_t);
 int vui_surface_valid(const struct vui_surface *);
 #define VUI_WINDOWS 16u
 struct vui_window {uint32_t id;struct vui_rect rect;};

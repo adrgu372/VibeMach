@@ -9,48 +9,29 @@
 #ifndef CYW43_H
 #define CYW43_H
 
-#include <stdint.h>
-#include "net.h"
+#include "abi/wifi_calls.h"
 
-// WiFi states
-#define WIFI_STATE_UNAVAILABLE 0  // driver/chip not initialized
-#define WIFI_STATE_IDLE        1  // initialized, not connected
-#define WIFI_STATE_CONNECTING  2
-#define WIFI_STATE_CONNECTED   3
+#define WIFI_STATE_UNAVAILABLE VM_WIFI_UNAVAILABLE
+#define WIFI_STATE_IDLE VM_WIFI_IDLE
+#define WIFI_STATE_CONNECTING VM_WIFI_JOINING
+#define WIFI_STATE_CONNECTED VM_WIFI_ASSOCIATED
 
-// Scan result (fixed size, shared with userspace via kapi)
-typedef struct {
-    char ssid[33];
-    uint8_t bssid[6];
-    int8_t rssi;
-    uint8_t channel;
-    uint8_t auth;      // 0=open 1=WEP 2=WPA 3=WPA2
-} wifi_scan_result_t;
+typedef struct vm_wifi_ap wifi_scan_result_t;
+typedef struct vm_wifi_status wifi_status_t;
 
-// Status (shared with userspace via kapi)
-typedef struct {
-    int state;
-    char ssid[33];
-    int rssi;
-    uint32_t ip;
-} wifi_status_t;
-
-// Initialize the chip: SDIO bus, firmware download, wifi up.
-// Returns 0 on success, -1 on any failure (boot continues without WiFi).
-int cyw43_init(void);
-/* Identify an initialized SDIO device without uploading firmware. */
-int cyw43_probe_chip(void);
-
-// net_driver_t adapter for the network stack
-extern const net_driver_t cyw43_net_driver;
-
-// Control API (also exposed through kapi)
+/* Single-owner SDIO driver. The caller serializes control and data calls. */
+void cyw43_set_board_mac(const uint8_t mac[6]);
+int cyw43_init(int (*read_blob)(const char *path, uint8_t *out, unsigned capacity));
+void cyw43_shutdown(void);
+void cyw43_service(void);
+void cyw43_get_mac(uint8_t *mac);
+int cyw43_send(const void *frame, uint32_t length);
+int cyw43_receive(void *frame, uint32_t capacity);
 int cyw43_available(void);
 int cyw43_link_state(void);
-void cyw43_cached_ssid(char s[33]);
 int cyw43_scan(wifi_scan_result_t *out, int max);
-int cyw43_connect(const char *ssid, const char *pass);  // join + DHCP
-int cyw43_status(wifi_status_t *st);
+int cyw43_connect(const char *ssid, const char *pass);
+int cyw43_status(wifi_status_t *out);
 int cyw43_disconnect(void);
 
 #endif

@@ -211,6 +211,7 @@ typedef struct {
     int configured;
     usb_hid_endpoint_t keyboard;
     usb_hid_endpoint_t mouse;
+    int mouse_boot_protocol; /* SET_PROTOCOL(BOOT) acknowledged */
 } usb_device_t;
 
 #define MAX_USB_DEVICES 8

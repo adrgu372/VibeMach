@@ -18,7 +18,7 @@ static inline void vmmio_driver_ok(uintptr_t b){(void)b;}
 static inline void vmmio_failed(uintptr_t b){(void)b;}
 static inline int vmmio_reset(uintptr_t b){(void)b;return 0;}
 static inline void vmmio_irq_ack(uintptr_t b){(void)b;}
-#include "virtio-gpu.h"
+#include "../native/services-qemu/virtio-gpu.h"
 static struct vg_dma dma;
 static uint32_t registers[128];
 static uint32_t guest[VG_WIDTH*VG_HEIGHT],host[VG_WIDTH*VG_HEIGHT];

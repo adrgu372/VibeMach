@@ -6,7 +6,8 @@
 #define SV_PORTS 8u
 #define SV_NAMES 12u
 #define SV_QUEUE 8u
-#define SV_TASKS 31u
+#include "sched.h"
+#define SV_TASKS VM_PROCS
 
 enum sv_right { SV_SEND = 1u, SV_RECEIVE = 2u, SV_DEAD = 4u };
 

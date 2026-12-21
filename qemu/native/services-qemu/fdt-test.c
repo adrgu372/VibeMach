@@ -30,7 +30,7 @@ static void serial_shutdown(struct vk_device *device) {
     stopped++;
 }
 
-static void registry_checks(struct qemu_platform *platform) {
+static void registry_checks(struct vm_board *platform) {
     const struct vk_driver serial = {
         .compatible = "arm,pl011", .kind = VK_SERIAL, .probe = serial_probe,
         .attach = serial_attach, .detach = serial_detach, .shutdown = serial_shutdown,
@@ -68,7 +68,7 @@ int main(int argc, char **argv) {
     struct fdt_view valid, view;
     assert(!fdt_open(&valid, data, count));
     assert(fdt_open(&view, data, valid.total_size - 1) == -22);
-    struct qemu_platform platform = {0};
+    struct vm_board platform = {0};
     assert(!qemu_read_tree(&platform, &valid));
     assert(platform.ram_base == QEMU_RAM_BASE && platform.ram_size == 128u * 1024u * 1024u);
     assert(platform.registry.device_count == 34);
@@ -83,7 +83,7 @@ int main(int argc, char **argv) {
     memcpy(edit, data, count);
     set_word(edit + fdt_word(edit + 8), FDT_END_NODE); /* No matching root. */
     assert(!fdt_open(&view, edit, count));
-    platform = (struct qemu_platform){0};
+    platform = (struct vm_board){0};
     assert(qemu_read_tree(&platform, &view) == -22);
 
     uint32_t state = 0x613bf92a;
@@ -93,7 +93,7 @@ int main(int argc, char **argv) {
         size_t active = fdt_word(data + 12) + fdt_word(data + 32);
         size_t offset = state % (active - 3);
         set_word(edit + offset, (state << 11) ^ (state >> 7));
-        platform = (struct qemu_platform){0};
+        platform = (struct vm_board){0};
         if (!fdt_open(&view, edit, count)) {
             int result = qemu_read_tree(&platform, &view);
             assert(result == 0 || result == -22 || result == -16 || result == -19 || result == -28);

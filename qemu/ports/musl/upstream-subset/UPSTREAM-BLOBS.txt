@@ -1,0 +1,7 @@
+# musl v1.2.5 / kraj/musl commit 0784374d561435f7c787a555aeab8ede699ed298
+808bd8370ddeca3a2cfc124601cbd6012be89f80 src/string/strcmp.c
+e228843f0bb394a209b764296e1df52fc8663344 src/string/strncmp.c
+bdbce9f0f563cc957b971ef1f2b9dd88421f772a src/string/memcmp.c
+309990f029f0c09b4c7c0405258b92ac8f93310d src/string/strlen.c
+fe050ea30a223f4dd45070adae43cd59ac8a2243 src/stdlib/bsearch.c
+# COPYRIGHT contains the original MIT grant; full notices are linked therein.

@@ -17,7 +17,7 @@
 #if USB_DEBUG_LEVEL >= 2
 #define usb_debug(...) printf(__VA_ARGS__)
 #else
-#define usb_debug(...) ((void)0)
+#define usb_debug(...) do { if (0) printf(__VA_ARGS__); } while (0)
 #endif
 
 #if USB_DEBUG_LEVEL >= 1
@@ -71,6 +71,6 @@ int usb_halt_channel(int ch);
 extern uint8_t dma_buffer[512] __attribute__((aligned(64)));
 
 // Mailbox buffer (16-byte aligned)
-extern volatile uint32_t mbox_buf[36] __attribute__((aligned(16)));
+extern volatile uint32_t mbox_buf[48] __attribute__((aligned(64)));
 
 #endif // DWC2_CORE_H

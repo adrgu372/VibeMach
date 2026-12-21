@@ -6,9 +6,7 @@
 #include "usb_transfer.h"
 #include "dwc2_core.h"
 #include "dwc2_regs.h"
-#include "../../hal.h"
-#include "../../../printf.h"
-#include "../../../string.h"
+#include "vm-pi-driver.h"
 
 // ============================================================================
 // Split Transaction Support (for FS/LS devices behind HS hubs)

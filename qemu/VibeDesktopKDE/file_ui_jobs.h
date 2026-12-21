@@ -1,0 +1,34 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+#include "file_jobs.h"
+#define FILE_TABS 4
+static struct {char path[64],back[64],forward[64];} tabs[FILE_TABS];
+static unsigned tab_count=1,tab_active;
+static void tab_save(void){cpstr(tabs[tab_active].path,64,file_path);cpstr(tabs[tab_active].back,64,history_back);cpstr(tabs[tab_active].forward,64,history_forward);}
+static void tab_select(unsigned i){if(i>=tab_count||i==tab_active)return;tab_save();tab_active=i;cpstr(file_path,64,tabs[i].path);cpstr(history_back,64,tabs[i].back);cpstr(history_forward,64,tabs[i].forward);file_filter[0]=0;files_refresh();files_layout();last_hit=-1;}
+static void tab_new(void){if(tab_count==FILE_TABS){file_error(-28,"");return;}tab_save();unsigned i=tab_count++;cpstr(tabs[i].path,64,file_path);tabs[i].back[0]=tabs[i].forward[0]=0;tab_select(i);}
+static void tab_remove(void){if(tab_count==1)return;unsigned old=tab_active,target=old?old-1:1;tab_select(target);for(unsigned i=old;i+1<tab_count;i++)tabs[i]=tabs[i+1];tab_count--;if(tab_active>old)tab_active--;window_damage(FILES);}
+static int file_selected(unsigned i){return i<FILE_MAX&&(selected_mask?(selected_mask&(UINT64_C(1)<<i))!=0:i==file_sel);}
+static void file_single(unsigned i){file_sel=i;selected_mask=i<FILE_MAX?UINT64_C(1)<<i:0;}
+static void file_select_click(unsigned i){if(keys.ctrl){if(!selected_mask&&file_sel<file_count)selected_mask=UINT64_C(1)<<file_sel;selected_mask^=UINT64_C(1)<<i;file_sel=FILE_MAX;if(selected_mask&(UINT64_C(1)<<i))file_sel=i;else for(unsigned k=0;k<file_count;k++)if(selected_mask&(UINT64_C(1)<<k)){file_sel=k;break;}}else if(keys.shift&&file_sel<file_count){unsigned a=0,b=0;while(a<visible_count&&visible_ids[a]!=file_sel)a++;while(b<visible_count&&visible_ids[b]!=i)b++;if(a<visible_count&&b<visible_count){selected_mask=0;for(unsigned k=a<b?a:b;k<=(a>b?a:b);k++)selected_mask|=UINT64_C(1)<<visible_ids[k];file_sel=i;}else file_single(i);}else if(!file_selected(i))file_single(i);else file_sel=i;}
+static struct fj_job file_job;
+static struct {char path[64];uint64_t inode;} file_clips[FILE_MAX];
+static unsigned clip_count;
+static int file_job_stat(const char *p,struct fj_stat *out){struct vm_stat st;if(vibe_lstat(p,&st))return -vibe_errno;*out=(struct fj_stat){st.inode,st.size,st.mode};return 0;}
+static long file_job_open(const char *p){long f=vibe_open(p,VM_O_READ);return f<0?-vibe_errno:f;}
+static long file_job_next(long f,char *p,unsigned n){return dir_read((unsigned)f,p,n);}
+static void file_job_close(long f){vibe_close((unsigned)f);}
+static int file_job_mkdir(const char *p){return (int)desktop_native(53,(uintptr_t)p,0,0);}
+static int file_job_copy(const char *a,const char *b){return (int)desktop_native(56,(uintptr_t)a,(uintptr_t)b,0);}
+static int file_job_move(const char *a,const char *b){return (int)desktop_native(57,(uintptr_t)a,(uintptr_t)b,0);}
+static const struct fj_io file_job_io={file_job_stat,file_job_open,file_job_next,file_job_close,file_job_mkdir,file_job_copy,file_job_move};
+static void file_copy_mark(int cut){if(file_job.active){file_error(-16,"");return;}clip_count=0;file_clip[0]=0;for(unsigned i=0;i<file_count;i++){if(!file_selected(i))continue;char p[64];struct vm_stat st;if(joinpath(p,file_path,files[i].name)||vibe_lstat(p,&st)||!fj_under("/disk",p)||((st.mode&FJ_TYPE)!=FJ_REG&&(cut||(st.mode&FJ_TYPE)!=FJ_DIR))){clip_count=0;file_error(-21,"");return;}cpstr(file_clips[clip_count].path,64,p);file_clips[clip_count++].inode=st.inode;}if(!clip_count)return;cpstr(file_clip,64,file_clips[0].path);file_cut=cut;vibe_snprintf(file_status,sizeof(file_status),"%u selected: %s to destination",clip_count,cut?"cut / paste":"copy / paste");window_damage(FILES);}
+static void file_paste_to(const char *target){if(file_job.active){file_error(-16,"");return;}if(!clip_count||!fj_under("/disk",target)||!fj_canonical(target)){file_error(-30,"");return;}struct fj_stat d;int rc=file_job_stat(target,&d);if(rc||(d.mode&FJ_TYPE)!=FJ_DIR){file_error(rc?rc:-20,"");return;}memset(&file_job,0,sizeof(file_job));file_job.move=(unsigned)file_cut;for(unsigned i=0;i<clip_count;i++){const char *src=file_clips[i].path,*name=src;for(const char *p=src;*p;p++)if(*p=='/')name=p+1;char dest[64];struct fj_stat st;if((rc=file_job_stat(src,&st))||st.inode!=file_clips[i].inode){rc=rc?rc:-116;break;}if((rc=fj_join(dest,target,name))||(rc=fj_add(&file_job,&file_job_io,src,dest)))break;}if(!rc)rc=fj_expand(&file_job,&file_job_io);if(rc){memset(&file_job,0,sizeof(file_job));file_error(rc,"");return;}file_job.active=1;cpstr(file_status,sizeof(file_status),"Transfer queued - one item per event loop");window_damage(FILES);}
+static void file_paste(void){file_paste_to(file_path);}
+static void file_job_tick(void){if(!file_job.active)return;int rc=fj_step(&file_job,&file_job_io);if(!file_job.active){files_refresh();files_layout();if(file_job.move){clip_count=0;file_clip[0]=0;}vibe_snprintf(file_status,sizeof(file_status),rc?"Stopped: %u/%u done (error %d)":"Transfer complete: %u/%u items",file_job.done,file_job.count,rc);notify(file_status);}else vibe_snprintf(file_status,sizeof(file_status),"Transfer %u/%u items - %llu/%llu bytes",file_job.done,file_job.count,(unsigned long long)file_job.bytes,(unsigned long long)file_job.total);window_damage(FILES);}
+static void file_job_cancel(void){if(!file_job.active)return;file_job.active=0;if(file_job.move){clip_count=0;file_clip[0]=0;}files_refresh();files_layout();vibe_snprintf(file_status,sizeof(file_status),"Cancelled: %u/%u completed; kept on disk",file_job.done,file_job.count);window_damage(FILES);}
+static int trash_ensure(void){struct fj_stat st;int rc=file_job_stat("/disk/.Trash",&st);if(rc==-2)return file_job_mkdir("/disk/.Trash");return rc?rc:(st.mode&FJ_TYPE)==FJ_DIR?0:-20;}
+static void trash_open(void){int rc=trash_ensure();if(rc){file_error(rc,"");return;}file_go("/disk/.Trash");}
+static int trash_file(const char *p){if(!fj_under("/disk",p)||fj_under("/disk/.Trash",p))return -22;int rc=fj_parents(&file_job_io,p,0);if(rc)return rc;rc=trash_ensure();if(rc)return rc;const char *name=p;for(const char *q=p;*q;q++)if(*q=='/')name=q+1;char dest[64],candidate[64];for(unsigned n=0;n<100;n++){if(!n)cpstr(candidate,64,name);else if(vibe_snprintf(candidate,sizeof(candidate),"%s.%u",name,n)>=64)return -36;if((rc=fj_join(dest,"/disk/.Trash",candidate)))return rc;struct fj_stat st;rc=file_job_stat(dest,&st);if(rc==-2)return file_job_move(p,dest);if(rc)return rc;}return -28;}
+static int file_drag_candidate,file_dragging,file_drag_x,file_drag_y;
+static void file_drag_begin(void){file_drag_candidate=1;file_dragging=0;file_drag_x=mx;file_drag_y=my;}
+static void file_drag_move(void){if(!file_drag_candidate||!pressed)return;if(mx-file_drag_x>8||file_drag_x-mx>8||my-file_drag_y>8||file_drag_y-my>8){if(!file_dragging){file_dragging=1;notify("Drop onto a folder or another tab to copy");}window_damage(FILES);}}

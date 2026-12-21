@@ -51,7 +51,11 @@ static struct {
     uint32_t after[1024];
 } surface __attribute__((aligned(4096)));
 
-static inline void barrier(void) { asm volatile("dsb sy" ::: "memory"); }
+static inline void barrier(void) {
+#ifndef V3D_HOST_TEST
+ asm volatile("dsb sy" ::: "memory");
+#endif
+}
 static void clean(const void *p, size_t length) {
     platform.dma_clean(platform.context, p, length);
     barrier();
@@ -146,19 +150,74 @@ static struct {
 static int ready, failed, busy, batch_ready, configured;
 static uint32_t snapshot[V3D_MAX_TRIANGLES*7];
 /* Shared DMA buffers stay exclusively owned across binning and render. */
+/* The Pi bring-up executes on CPU0 only, with DAIF masked and MMU off.
+ * Exclusive accesses are not safe on the default Device memory mapping.
+ * Keep the original atomic implementation for the future SMP kernel. */
 static int acquire(void) {
+#ifdef V3D_DIAG_SINGLE_CORE
+    if (busy) return 0;
+    busy = 1;
+    barrier();
+    return 1;
+#else
     return !__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE);
+#endif
 }
 
 static void release(void) {
+#ifdef V3D_DIAG_SINGLE_CORE
+    barrier();
+    busy = 0;
+#else
     __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
+#endif
 }
 
+static void set_ready(int value) {
+#ifdef V3D_DIAG_SINGLE_CORE
+    barrier();
+    ready = value;
+#else
+    __atomic_store_n(&ready, value, __ATOMIC_RELEASE);
+#endif
+}
 static void disable(void) {
     failed = 1;
-    __atomic_store_n(&ready, 0, __ATOMIC_RELEASE);
+    set_ready(0);
 }
 
+static int clear_pending;
+static uint32_t clear_color,clear_start,clear_prev;
+int v3d_clear_begin(uint32_t color){
+ if(!v3d_available()||failed)return -1;
+ if(!acquire())return -2;
+ uint32_t target=bus(surface.pixels,sizeof(surface.pixels)),commands=bus(cl,sizeof(cl));
+ if(!target||!commands||!idle()){release();return -3;}
+ size_t n=v3d_build_clear_cl(cl,sizeof(cl),target,color);
+ if(n!=V3D_CLEAR_CL_BYTES){release();return -3;}
+ for(unsigned i=0;i<1024;i++)surface.before[i]=surface.after[i]=GUARD;
+ for(unsigned i=0;i<PIXELS;i++)surface.pixels[i]=~color;
+ clean(&surface,sizeof(surface));clean(cl,sizeof(cl));
+ V3D(L2CACTL)=4;V3D(SLCACTL)=0x0f0f0f0fu;barrier();
+ clear_color=color;clear_prev=V3D(RFC)&255u;clear_start=time_us();clear_pending=1;
+ V3D(CT1CA)=commands;barrier();V3D(CT1EA)=commands+(uint32_t)n;barrier();
+ return 0;
+}
+/* Poll once; no spin or sleep. Output is copied only after verified completion.
+ * Private DMA storage is permanently reserved after any uncertain failure. */
+int v3d_clear_poll(uint32_t *out,unsigned count){
+ if(!clear_pending||!out||count!=PIXELS)return -1;
+ int rc=0;
+ if((V3D(CT1CS)&CT_ERR)||(V3D(PCS)&(1u<<8)))rc=-2;
+ else if((V3D(RFC)&255u)!=clear_prev&&idle()){
+  invalidate(&surface,sizeof(surface));
+  for(unsigned i=0;i<1024;i++)if(surface.before[i]!=GUARD||surface.after[i]!=GUARD){rc=-3;break;}
+  if(!rc)for(unsigned i=0;i<PIXELS;i++)if(surface.pixels[i]!=clear_color){rc=-3;break;}
+  if(!rc){for(unsigned i=0;i<PIXELS;i++)out[i]=surface.pixels[i];clear_pending=0;release();return 1;}
+ }else if(!expired(clear_start,200000u))return 0;
+ else rc=-4;
+ V3D(CT1CS)=CT_RESET;barrier();clear_pending=0;disable();release();return rc;
+}
 static int submit(unsigned thread, uint32_t address, size_t len) {
     unsigned cs=thread?CT1CS:CT0CS, ca=thread?CT1CA:CT0CA;
     unsigned ea=thread?CT1EA:CT0EA, counter=thread?RFC:BFC;
@@ -263,7 +322,13 @@ static int draw(int x0,int y0,int x1,int y1,int x2,int y2,uint32_t color,uint32_
     uint32_t t[7]={(uint32_t)x0,(uint32_t)y0,(uint32_t)x1,(uint32_t)y1,(uint32_t)x2,(uint32_t)y2,color};
     return draw_batch(128,t,1,bg,0);
 }
-int v3d_available(void) { return __atomic_load_n(&ready, __ATOMIC_ACQUIRE); }
+int v3d_available(void) {
+#ifdef V3D_DIAG_SINGLE_CORE
+    return ready;
+#else
+    return __atomic_load_n(&ready, __ATOMIC_ACQUIRE);
+#endif
+}
 int v3d_triangle(int x0,int y0,int x1,int y1,int x2,int y2,
                       uint32_t color,uint32_t bg,uint32_t *out,unsigned count) {
     if (!out || count!=V3D_DRAW_PIXELS || !v3d_available()) return -1;
@@ -332,9 +397,11 @@ static int triangle_selftest(uint32_t color) {
 }
 static int probe_device(void) {
     v3d_log("[V3D] Experimental VC4 probe (offscreen, no GLES)\n");
+    v3d_log("[V3D] calling mailbox enable QPU\n");
     int rc = platform.enable_qpu(platform.context);
     v3d_log("[V3D] Enable QPU mailbox rc=%d\n", rc);
     if (rc) return rc;
+    v3d_log("[V3D] reading IDENT0 MMIO\n");
     uint32_t id = V3D(IDENT0);
     v3d_log("[V3D] IDENT0=%08x\n", id);
     if (id != 0x02443356u) { v3d_log("[V3D] FAIL unexpected identity\n"); return -19; }
@@ -361,7 +428,7 @@ static int probe_device(void) {
     rc=batch_selftest(128);
     if(!rc) rc=batch_selftest(256);
     batch_ready=!rc;
-    __atomic_store_n(&ready, !failed, __ATOMIC_RELEASE);
+    set_ready(!failed);
     v3d_log("[V3D] %s (rc=%d)\n",rc?"FAIL batch; batch disabled":"PASS batch 128/256; runtime enabled",rc);
     return failed ? -5 : 0;
 }

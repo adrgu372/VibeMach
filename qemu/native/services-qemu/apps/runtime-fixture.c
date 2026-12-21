@@ -16,6 +16,14 @@ int main(int argc,char **argv,char **envp){
  long h=vibe_spawn_suspended(child[0],child,env);check(h>0&&vibe_child_control(h,VM_CHILD_SUSPENDED)==1,21);
  struct vm_share sh={(uintptr_t)page,SHARE_ADDR,4096,VM_PROT_READ,0};check(!vibe_share_child(h,&sh),22);check(vibe_share_child(h,&sh)==-1&&vibe_errno==17,23);check(!vibe_unmap((void*)page,4096)&&!vibe_child_control(h,VM_CHILD_RESUME)&&vibe_wait(h)==0,24);check(vibe_share_child(h,&sh)==-1&&vibe_errno==3,25);
  page=vibe_map_any(4096);check(page!=0,26);*page=0x10203040;child[1]=(char*)"writable";h=vibe_spawn_suspended(child[0],child,env);check(h>0,27);sh.source=(uintptr_t)page;sh.protection=VM_PROT_READ|VM_PROT_WRITE;check(!vibe_share_child(h,&sh)&&!vibe_child_control(h,VM_CHILD_RESUME)&&vibe_wait(h)==0&&*page==0xdeadbeef,28);check(!vibe_unmap((void*)page,4096),29);print("[SHM] PASS suspended launch, shared read-only and writable frames, reference lifetime\n");
+ const char copied[] = "Bună, VibeMach!";
+ check(vibe_clipboard_get(0,0)==0&&vibe_clipboard_set(copied,sizeof(copied)-1)==sizeof(copied)-1,40);
+ check(vibe_clipboard_get(txt,1)==-1&&vibe_errno==34&&
+       vibe_clipboard_set((const void*)0x40080000,2)==-1&&vibe_errno==14,41);
+ child[1]=(char*)"clipboard";h=vibe_spawn(child[0],child,env);
+ check(h>0&&vibe_wait(h)==0&&vibe_clipboard_get(txt,sizeof(txt))==6&&!memcmp(txt,"copiat",6),42);
+ check(vibe_clipboard_set(0,0)==0&&vibe_clipboard_get(0,0)==0,43);
+ print("[CLIPBOARD] PASS cross-process copy and paste, bounds and clear\n");
  long disk=vibe_open("/disk/persist.txt",VM_O_WRITE);check(disk>=0,30);check(!vibe_restrict(VM_CAP_SPAWN)&&vibe_caps()==VM_CAP_SPAWN,31);check(vibe_restrict(VM_CAP_ALL)==-1&&vibe_errno==13,32);check(vibe_write((unsigned)disk,"x",1)==-1&&vibe_errno==13&&!vibe_close((unsigned)disk),33);check(vibe_mkdir("/disk/no-access")==-1&&vibe_errno==13,34);check(vibe_udp_bind(0)==-1&&vibe_errno==13&&vibe_getrandom(x,1)==-1&&vibe_errno==13,35);struct vm_display_info d;check(vibe_display_open(&d)==-1&&vibe_errno==13,36);check(call(VM_SYS_MOUNT_DISK,VM_DISK_UNMOUNT,0,0)==-13,37);
  child[1]=(char*)"restricted";h=vibe_spawn(child[0],child,env);check(h>0&&vibe_wait(h)==0,38);check(!vibe_restrict(0)&&vibe_spawn(child[0],child,env)==-1&&vibe_errno==13,39);print("[SANDBOX] PASS irreversible capability drop, disk mutation denial and child inheritance\n");return 0;
 }

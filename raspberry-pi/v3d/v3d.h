@@ -21,6 +21,10 @@ struct v3d_platform {
  * The platform mappings and context must live as long as the driver. */
 int v3d_probe(const struct v3d_platform *platform);
 int v3d_available(void);
+/* Nonblocking fixed 64x64 offscreen clear. Begin returns 0 on submit;
+ * poll returns 0 pending, 1 verified output, negative on failure. */
+int v3d_clear_begin(uint32_t color);
+int v3d_clear_poll(uint32_t *out,unsigned count);
 int v3d_triangle(int x0, int y0, int x1, int y1, int x2, int y2,
                  uint32_t color, uint32_t background, uint32_t *out, unsigned count);
 /* Each triangle is six bounded coordinates followed by a packed color. */

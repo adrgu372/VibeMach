@@ -1,0 +1,31 @@
+/dts-v1/;
+
+/memreserve/ 0x01000000 0x1000;
+
+/ {
+    compatible = "raspberrypi,3-model-b", "brcm,bcm2837";
+    #address-cells = <1>;
+    #size-cells = <1>;
+
+    memory@0 {
+        device_type = "memory";
+        reg = <0x00000000 0x1c000000>;
+    };
+
+    reserved-memory {
+        #address-cells = <1>;
+        #size-cells = <1>;
+        ranges;
+
+        static@1200000 {
+            reg = <0x01200000 0x1000>;
+            no-map;
+        };
+
+        dynamic {
+            compatible = "shared-dma-pool";
+            size = <0x100000>;
+            reusable;
+        };
+    };
+};

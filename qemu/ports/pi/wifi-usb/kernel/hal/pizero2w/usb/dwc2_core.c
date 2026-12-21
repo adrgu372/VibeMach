@@ -5,9 +5,7 @@
 
 #include "dwc2_core.h"
 #include "dwc2_regs.h"
-#include "../../hal.h"
-#include "../../../printf.h"
-#include "../../../string.h"
+#include "vm-pi-driver.h"
 
 // Global USB state
 usb_state_t usb_state = {0};
@@ -16,7 +14,7 @@ usb_state_t usb_state = {0};
 uint8_t __attribute__((aligned(64))) dma_buffer[512];
 
 // Mailbox buffer (16-byte aligned)
-volatile uint32_t __attribute__((aligned(16))) mbox_buf[36];
+volatile uint32_t __attribute__((aligned(64))) mbox_buf[48];
 
 // ============================================================================
 // Memory Barriers
@@ -107,7 +105,7 @@ uint32_t arm_to_bus(void *ptr) {
 static int mbox_write(uint32_t channel, uint32_t data) {
     // 1 second timeout
     uint32_t start = hal_get_time_us();
-    while (MAILBOX_STATUS & MAILBOX_FULL) {
+    while (MAILBOX_WRITE_STATUS & MAILBOX_FULL) {
         dmb();
         if ((hal_get_time_us() - start) > 1000000) {
             printf("[USB] mbox_write: timeout waiting for mailbox\n");
@@ -164,8 +162,9 @@ int usb_set_power(int on) {
     clean_data_cache_range((uintptr_t)mbox_buf, sizeof(mbox_buf));
     dmb();
 
-    mbox_write(MAILBOX_CH_PROP, arm_to_bus((void *)mbox_buf));
-    mbox_read(MAILBOX_CH_PROP);
+    uint32_t request = arm_to_bus((void *)mbox_buf);
+    if (mbox_write(MAILBOX_CH_PROP, request) || mbox_read(MAILBOX_CH_PROP) != request)
+        return -1;
     dmb();
 
     // Invalidate cache so we see GPU's response

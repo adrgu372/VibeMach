@@ -1,4 +1,14 @@
-# 0.16.0 experimental bulk candidate
+# Shared VibeMach roadmap preview
+
+The QEMU `virt` build and the BCM2837 build share the native scheduler, VM,
+IPC, VFS and InitRAMFS. Current guest verification covers the common
+kernel, Pi emulated peripherals, VibeWindowServer, signed local
+application updates and desktop preferences. See
+[current validation](../docs/VALIDATION.md) and the [system roadmap](../docs/ROADMAP.md).
+
+---
+
+# Historical 0.16.0 experimental bulk candidate
 
 Baseline v0.14.8: user reported full QEMU + Linux filesystem checks PASS.
 New code spans parts of roadmap 0.15 through 0.18, not completed milestones.

@@ -1,7 +1,11 @@
 TARGET ?= qemu
 
-ifeq ($(TARGET),qemu)
-include native/services-qemu/Makefile
-else
-$(error Unsupported VibeMach target "$(TARGET)". The independent build currently supports qemu)
+ifeq ($(filter $(TARGET),qemu pi),)
+$(error Unsupported VibeMach target "$(TARGET)". Use qemu or pi)
 endif
+ifeq ($(TARGET),pi)
+.DEFAULT_GOAL := pi
+endif
+
+include native/services-qemu/Makefile
+include ports/pi/Makefile

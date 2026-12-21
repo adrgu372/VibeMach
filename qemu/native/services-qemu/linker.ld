@@ -1,6 +1,7 @@
 ENTRY(_start)
+PROVIDE(__kernel_base = 0x40080000);
 SECTIONS {
- . = 0x40080000;
+ . = __kernel_base;
  .text : { KEEP(*(.text.boot)) *(.text*) }
  .rodata : { *(.rodata*) }
  .data : { *(.data*) *(.got*) }
@@ -9,5 +10,5 @@ SECTIONS {
  .bss (NOLOAD) : { *(.bss*) *(COMMON) . = ALIGN(16); }
  __bss_end = .;
  /DISCARD/ : { *(.comment*) *(.note*) *(.eh_frame*) }
- ASSERT(__bss_end < 0x48000000, "SMP kernel exceeds minimum QEMU RAM")
+ ASSERT(__bss_end - __kernel_base < 0x07800000, "SMP kernel exceeds minimum target RAM")
 }

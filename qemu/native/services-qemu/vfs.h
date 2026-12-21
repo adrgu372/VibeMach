@@ -3,9 +3,10 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "abi/file_calls.h"
-#define VF_NODES 64
+#define VF_NODES 1024
 #define VF_PATH 64
-#define VF_FDS 12
+#include "abi/posix_calls.h"
+#define VF_FDS VM_FD_MAX
 #define VF_REG 1
 #define VF_DIR 2
 #define VF_CON 3
@@ -73,5 +74,5 @@ static inline int vf_next(const struct vf_fs *fs,const struct vf_fd *d,unsigned 
  * u32 size and u32 reserved; payloads are padded to eight bytes. */
 static inline uint32_t vf_u32(const unsigned char *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static inline int vf_parent(const struct vf_fs *fs,const char *path){char parent[VF_PATH];unsigned n=0,last=0;while(path[n]){if(path[n]=='/')last=n;parent[n]=path[n];n++;}parent[last?last:1]=0;int i=vf_lookup(fs,parent);return i>=0&&fs->node[i].type==VF_DIR;}
-static inline int vf_archive(struct vf_fs *fs,const unsigned char *p,size_t n){if(n<8||vf_u32(p)!=0x31465256)return -22;unsigned count=vf_u32(p+4);p+=8;n-=8;if(count>VF_NODES-fs->count)return -22;for(unsigned i=0;i<count;i++){if(n<72)return -22;unsigned k=0;while(k<VF_PATH&&p[k])k++;if(k==VF_PATH||vf_u32(p+68)||!vf_path_ok((const char*)p)||!vf_parent(fs,(const char*)p))return -22;unsigned size=vf_u32(p+64);if(size>1048576u)return -22;size_t pad=(size_t)size+7;pad&=~(size_t)7;if(pad>n-72||vf_add(fs,(const char*)p,VF_REG,p+72,size)<0)return -22;p+=72+pad;n-=72+pad;}return n?-22:0;}
+static inline int vf_archive(struct vf_fs *fs,const unsigned char *p,size_t n){if(n<8||vf_u32(p)!=0x31465256)return -22;unsigned count=vf_u32(p+4);p+=8;n-=8;if(count>VF_NODES-fs->count)return -22;for(unsigned i=0;i<count;i++){if(n<72)return -22;unsigned k=0;while(k<VF_PATH&&p[k])k++;if(k==VF_PATH||vf_u32(p+68)||!vf_path_ok((const char*)p)||!vf_parent(fs,(const char*)p))return -22;unsigned size=vf_u32(p+64);if(size>8u*1024u*1024u)return -22;size_t pad=(size_t)size+7;pad&=~(size_t)7;if(pad>n-72||vf_add(fs,(const char*)p,VF_REG,p+72,size)<0)return -22;p+=72+pad;n-=72+pad;}return n?-22:0;}
 #endif

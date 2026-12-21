@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define VK_DMA_PAGE_SIZE 4096u
-#define VK_DMA_MAX_PAGES 16u
+#define VK_DMA_MAX_PAGES 24u
 
 struct vk_dma_pool {
     unsigned char *cpu;

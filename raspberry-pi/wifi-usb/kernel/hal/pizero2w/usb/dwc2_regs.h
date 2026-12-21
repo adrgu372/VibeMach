@@ -11,7 +11,7 @@
 #include <stdint.h>
 
 // Peripheral base for Pi Zero 2W (BCM2710)
-#define PERI_BASE       0x3F000000
+#define PERI_BASE       0x3F000000UL
 
 // DWC2 USB Controller base
 #define USB_BASE        (PERI_BASE + 0x980000)
@@ -21,17 +21,17 @@
 // ============================================================================
 
 // OTG Control and Status
-#define GOTGCTL         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x000))
-#define GOTGINT         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x004))
+#define GOTGCTL         (*(volatile uint32_t *)(USB_BASE + 0x000))
+#define GOTGINT         (*(volatile uint32_t *)(USB_BASE + 0x004))
 
 // AHB Configuration
-#define GAHBCFG         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x008))
+#define GAHBCFG         (*(volatile uint32_t *)(USB_BASE + 0x008))
 #define GAHBCFG_GLBL_INTR_EN    (1 << 0)    // Global interrupt enable
 #define GAHBCFG_DMA_EN          (1 << 5)    // DMA enable
 #define GAHBCFG_AHB_SINGLE      (1 << 23)   // AHB single transfer
 
 // USB Configuration
-#define GUSBCFG         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x00C))
+#define GUSBCFG         (*(volatile uint32_t *)(USB_BASE + 0x00C))
 #define GUSBCFG_PHYIF           (1 << 3)    // PHY Interface (0=8bit, 1=16bit)
 #define GUSBCFG_ULPI_UTMI_SEL   (1 << 4)    // 0=UTMI+, 1=ULPI
 #define GUSBCFG_PHYSEL          (1 << 6)    // 0=HS, 1=FS
@@ -39,7 +39,7 @@
 #define GUSBCFG_FORCEDEVMODE    (1 << 30)   // Force device mode
 
 // Reset Control
-#define GRSTCTL         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x010))
+#define GRSTCTL         (*(volatile uint32_t *)(USB_BASE + 0x010))
 #define GRSTCTL_CSFTRST         (1 << 0)    // Core soft reset
 #define GRSTCTL_RXFFLSH         (1 << 4)    // RxFIFO flush
 #define GRSTCTL_TXFFLSH         (1 << 5)    // TxFIFO flush
@@ -48,8 +48,8 @@
 #define GRSTCTL_AHBIDLE         (1u << 31)  // AHB master idle
 
 // Interrupt Status and Mask
-#define GINTSTS         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x014))
-#define GINTMSK         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x018))
+#define GINTSTS         (*(volatile uint32_t *)(USB_BASE + 0x014))
+#define GINTMSK         (*(volatile uint32_t *)(USB_BASE + 0x018))
 #define GINTSTS_CURMODE         (1 << 0)    // Current mode (0=device, 1=host)
 #define GINTSTS_MODEMIS         (1 << 1)    // Mode mismatch
 #define GINTSTS_SOF             (1 << 3)    // Start of frame
@@ -62,48 +62,48 @@
 #define GINTSTS_DISCONNINT      (1 << 29)   // Disconnect detected
 
 // Receive Status (Read/Pop)
-#define GRXSTSR         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x01C))  // Read
-#define GRXSTSP         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x020))  // Pop
+#define GRXSTSR         (*(volatile uint32_t *)(USB_BASE + 0x01C))  // Read
+#define GRXSTSP         (*(volatile uint32_t *)(USB_BASE + 0x020))  // Pop
 
 // FIFO Sizes
-#define GRXFSIZ         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x024))  // Receive FIFO size
-#define GNPTXFSIZ       (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x028))  // Non-periodic Tx FIFO size
-#define GNPTXSTS        (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x02C))  // Non-periodic Tx FIFO status
+#define GRXFSIZ         (*(volatile uint32_t *)(USB_BASE + 0x024))  // Receive FIFO size
+#define GNPTXFSIZ       (*(volatile uint32_t *)(USB_BASE + 0x028))  // Non-periodic Tx FIFO size
+#define GNPTXSTS        (*(volatile uint32_t *)(USB_BASE + 0x02C))  // Non-periodic Tx FIFO status
 
 // Hardware Configuration (Read-Only)
-#define GHWCFG1         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x044))
-#define GHWCFG2         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x048))
+#define GHWCFG1         (*(volatile uint32_t *)(USB_BASE + 0x044))
+#define GHWCFG2         (*(volatile uint32_t *)(USB_BASE + 0x048))
 #define GHWCFG2_HS_PHY_MASK      (3u << 6)
 #define GHWCFG2_HS_PHY_UTMI      (1u << 6)
 #define GHWCFG2_FS_PHY_MASK      (3u << 8)
 #define GHWCFG2_FS_PHY_DEDICATED (1u << 8)
-#define GHWCFG3         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x04C))
-#define GHWCFG4         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x050))
+#define GHWCFG3         (*(volatile uint32_t *)(USB_BASE + 0x04C))
+#define GHWCFG4         (*(volatile uint32_t *)(USB_BASE + 0x050))
 
 // Host Periodic Tx FIFO Size
-#define HPTXFSIZ        (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x100))
+#define HPTXFSIZ        (*(volatile uint32_t *)(USB_BASE + 0x100))
 
 // ============================================================================
 // Host Mode Registers (0x400 - 0x7FF)
 // ============================================================================
 
 // Host Configuration
-#define HCFG            (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x400))
+#define HCFG            (*(volatile uint32_t *)(USB_BASE + 0x400))
 #define HCFG_FSLSPCLKSEL_30_60  0           // 30/60 MHz PHY clock
 #define HCFG_FSLSPCLKSEL_48     1           // 48 MHz PHY clock
 #define HCFG_FSLSUPP            (1 << 2)    // FS/LS only support
 
 // Host Frame Interval/Number
-#define HFIR            (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x404))
-#define HFNUM           (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x408))
+#define HFIR            (*(volatile uint32_t *)(USB_BASE + 0x404))
+#define HFNUM           (*(volatile uint32_t *)(USB_BASE + 0x408))
 #define HFNUM_FRAME_MASK        0x3FFFu
 
 // Host All Channels Interrupt
-#define HAINT           (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x414))
-#define HAINTMSK        (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x418))
+#define HAINT           (*(volatile uint32_t *)(USB_BASE + 0x414))
+#define HAINTMSK        (*(volatile uint32_t *)(USB_BASE + 0x418))
 
 // Host Port Control and Status (Root Hub Port)
-#define HPRT0           (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x440))
+#define HPRT0           (*(volatile uint32_t *)(USB_BASE + 0x440))
 #define HPRT0_PRTCONNSTS        (1 << 0)    // Port connect status
 #define HPRT0_PRTCONNDET        (1 << 1)    // Port connect detected (W1C)
 #define HPRT0_PRTENA            (1 << 2)    // Port enable
@@ -128,12 +128,12 @@
 // Host Channel Registers (0x500 + n*0x20, n=0-15)
 // ============================================================================
 
-#define HCCHAR(n)       (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x500 + (n)*0x20))
-#define HCSPLT(n)       (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x504 + (n)*0x20))
-#define HCINT(n)        (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x508 + (n)*0x20))
-#define HCINTMSK(n)     (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x50C + (n)*0x20))
-#define HCTSIZ(n)       (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x510 + (n)*0x20))
-#define HCDMA(n)        (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x514 + (n)*0x20))
+#define HCCHAR(n)       (*(volatile uint32_t *)(USB_BASE + 0x500 + (n)*0x20))
+#define HCSPLT(n)       (*(volatile uint32_t *)(USB_BASE + 0x504 + (n)*0x20))
+#define HCINT(n)        (*(volatile uint32_t *)(USB_BASE + 0x508 + (n)*0x20))
+#define HCINTMSK(n)     (*(volatile uint32_t *)(USB_BASE + 0x50C + (n)*0x20))
+#define HCTSIZ(n)       (*(volatile uint32_t *)(USB_BASE + 0x510 + (n)*0x20))
+#define HCDMA(n)        (*(volatile uint32_t *)(USB_BASE + 0x514 + (n)*0x20))
 
 // HCCHAR bits
 #define HCCHAR_MPS_MASK         0x7FF       // Max packet size
@@ -191,13 +191,13 @@
 // Power and Clock Gating
 // ============================================================================
 
-#define PCGCCTL         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0xE00))
+#define PCGCCTL         (*(volatile uint32_t *)(USB_BASE + 0xE00))
 
 // ============================================================================
 // Data FIFOs (0x1000 + n*0x1000)
 // ============================================================================
 
-#define FIFO(n)         (*(volatile uint32_t *)(uintptr_t)(USB_BASE + 0x1000 + (n)*0x1000))
+#define FIFO(n)         (*(volatile uint32_t *)(USB_BASE + 0x1000 + (n)*0x1000))
 
 // ============================================================================
 // Mailbox for USB power control
@@ -206,6 +206,7 @@
 #define MAILBOX_BASE    (PERI_BASE + 0x00B880)
 #define MAILBOX_READ    (*(volatile uint32_t *)(MAILBOX_BASE + 0x00))
 #define MAILBOX_STATUS  (*(volatile uint32_t *)(MAILBOX_BASE + 0x18))
+#define MAILBOX_WRITE_STATUS (*(volatile uint32_t *)(MAILBOX_BASE + 0x38))
 #define MAILBOX_WRITE   (*(volatile uint32_t *)(MAILBOX_BASE + 0x20))
 
 #define MAILBOX_FULL    0x80000000

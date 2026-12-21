@@ -1,20 +1,8 @@
-/*
- * VibeOS SDHOST driver for Raspberry Pi Zero 2W
- *
- * The SD card normally lives on the Arasan SDHCI controller (emmc.c), but
- * that controller is also the only path to the CYW43439 WiFi chip (SDIO on
- * GPIO 34-39). To free Arasan for WiFi, the card moves to the BCM2835 SDHOST
- * controller at 0x3F202000 (GPIO 48-53 ALT0), like Linux does by default.
- * If SDHOST init fails we fall back to the Arasan driver (WiFi unavailable).
- *
- * Register layout from the publicly documented BCM2835 SDHOST interface.
- */
+/* SDHOST from the approved VibeOS-WiFi-USB snapshot, adapted for VibeMach boot and bounded EXT4 storage. */
+#include "vm-pi-driver.h"
+#include "pi-sd.h"
 
-#include "../hal.h"
-#include "../../printf.h"
-#include "../../string.h"
-
-#define BCM_PERIPH_BASE     0x3F000000
+#define BCM_PERIPH_BASE     0x3F000000UL
 #define SDHOST_BASE         (BCM_PERIPH_BASE + 0x202000)
 #define GPIO_BASE           (BCM_PERIPH_BASE + 0x200000)
 #define MBOX_BASE           (BCM_PERIPH_BASE + 0xB880)
@@ -41,8 +29,8 @@
 #define SDCMD_BUSYWAIT      0x800
 #define SDCMD_NO_RESPONSE   0x400
 #define SDCMD_LONG_RESPONSE 0x200
-#define SDCMD_WRITE_CMD     0x80
 #define SDCMD_READ_CMD      0x40
+#define SDCMD_WRITE_CMD     0x80
 
 #define SDCDIV_MAX          0x7FF
 
@@ -95,25 +83,30 @@ static void delay_us(uint32_t us) {
     }
 }
 
-/* LED activity indicator (rate limited like emmc.c) */
-extern void led_toggle(void);
-extern uint64_t hal_timer_get_ticks(void);
-
-static void disk_activity_led(void) {
-    static uint64_t last_toggle = 0;
-    uint64_t now = hal_timer_get_ticks();
-    if (now - last_toggle >= 3) {
-        led_toggle();
-        last_toggle = now;
+static void sh_mux_pins(void) {
+    volatile uint32_t *gpio = (volatile uint32_t *)GPIO_BASE;
+    for (unsigned pin = 48; pin <= 53; pin++) {
+        unsigned word = pin / 10;
+        unsigned shift = 3 * (pin % 10);
+        gpio[word] = (gpio[word] & ~(7u << shift)) | (4u << shift); /* ALT0 */
     }
+    gpio[0x94 / 4] = 2; /* pull-up */
+    delay_us(5);
+    gpio[0x9c / 4] = UINT32_C(0x003e0000); /* CMD and DAT; no pull on CLK */
+    delay_us(5);
+    gpio[0x94 / 4] = 0;
+    gpio[0x9c / 4] = 0;
+    mem_barrier();
 }
 
 static struct {
     int ready;
+    int write_failed;
     int is_sdhc;
     uint32_t rca;
     uint32_t max_clk;
     uint32_t hcfg;
+    uint64_t sectors;
 } sh_card;
 
 /* --- VideoCore mailbox (own buffer; emmc.c has its own) --- */
@@ -121,6 +114,7 @@ static struct {
 #define MBOX_READ   0x00
 #define MBOX_STATUS 0x18
 #define MBOX_WRITE  0x20
+#define MBOX_WRITE_STATUS 0x38
 #define MBOX_FULL   0x80000000
 #define MBOX_EMPTY  0x40000000
 
@@ -154,7 +148,7 @@ static int sh_mbox_call(void) {
     mem_barrier();
 
     start = hal_get_time_us();
-    while (*(volatile uint32_t *)(MBOX_BASE + MBOX_STATUS) & MBOX_FULL) {
+    while (*(volatile uint32_t *)(MBOX_BASE + MBOX_WRITE_STATUS) & MBOX_FULL) {
         if (hal_get_time_us() - start > 1000000) return -1;
     }
 
@@ -163,12 +157,13 @@ static int sh_mbox_call(void) {
 
     start = hal_get_time_us();
     for (;;) {
+        if (hal_get_time_us() - start > 1000000) return -1;
         while (*(volatile uint32_t *)(MBOX_BASE + MBOX_STATUS) & MBOX_EMPTY) {
             if (hal_get_time_us() - start > 1000000) return -1;
         }
         mem_barrier();
         uint32_t resp = *(volatile uint32_t *)(MBOX_BASE + MBOX_READ);
-        if ((resp & 0xF) == 8) break;
+        if (resp == (addr | 8)) break;
     }
 
     mem_barrier();
@@ -360,35 +355,39 @@ static int sh_pio_read(uint32_t *buf, uint32_t blocks) {
     return sh_wait_transfer_done();
 }
 
-static int sh_pio_write(const uint32_t *buf, uint32_t blocks) {
-    uint32_t words_left = blocks * 128;
-
-    while (words_left) {
-        uint32_t burst = words_left > 8 ? 8 : words_left;
-        uint32_t start = hal_get_time_us();
-        uint32_t edm, space;
+/* Based on the existing VibeOS SDHOST PIO write path. Bound the FIFO
+ * count and all polling. An uncertain write is never silently retried. */
+static int sh_pio_write(const uint32_t *buf) {
+    unsigned remaining=128;
+    while (remaining) {
+        unsigned burst=remaining>8?8:remaining;
+        uint32_t start=hal_get_time_us(),space;
         for (;;) {
-            edm = sh_read(SDEDM);
-            space = 16 - ((edm >> 4) & 0x1F);
-            if (space >= burst) break;
-            uint32_t fsm = edm & SDEDM_FSM_MASK;
-            if (fsm != 0x3 /* WRITEDATA */ && fsm != 0xA /* WRITESTART1 */ &&
-                fsm != 0xB /* WRITESTART2 */) {
-                if (sh_read(SDHSTS) & SDHSTS_ERROR_MASK) return -1;
-            }
-            if (hal_get_time_us() - start > 1000000) {
-                printf("[SDHOST] PIO write timeout (EDM=%x)\n", edm);
-                return -1;
-            }
+            uint32_t edm=sh_read(SDEDM),count=(edm>>4)&31;
+            if(count>16 || (sh_read(SDHSTS)&SDHSTS_ERROR_MASK))return -5;
+            space=16-count;
+            if(space>=burst)break;
+            if(hal_get_time_us()-start>1000000)return -110;
         }
-        if (space > words_left) space = words_left;
-        for (uint32_t i = 0; i < space; i++) {
-            sh_write(SDDATA, *buf++);
-        }
-        words_left -= space;
+        if(space>remaining)space=remaining;
+        for(unsigned j=0;j<space;j++)sh_write(SDDATA,*buf++);
+        remaining-=space;
     }
-
     return sh_wait_transfer_done();
+}
+
+/* R1 status: card must be ready for data and in TRAN state. Normal SD
+ * cards complete programming before this succeeds. No speculative cache
+ * flush command is sent to cards that have not advertised such a feature. */
+static int sh_wait_card_ready(void) {
+    uint32_t start=hal_get_time_us(),resp[4];
+    do {
+        if(sh_cmd(13,sh_card.rca<<16,SH_RSP_48,resp))return -5;
+        if(resp[0]&UINT32_C(0xfdffe008))return -5;
+        if((resp[0]&0x100)&&((resp[0]>>9)&15)==4){mem_barrier();return 0;}
+        delay_us(100);
+    } while(hal_get_time_us()-start<2000000);
+    return -110;
 }
 
 /* --- Init --- */
@@ -421,18 +420,14 @@ static void sh_reset(void) {
     sh_write(SDCDIV, SDCDIV_MAX);
 }
 
-static int sdhost_init(void) {
+int pi_sd_init(void) {
     uint32_t resp[4];
 
     printf("[SDHOST] Initializing SD card on SDHOST controller...\n");
 
     memset(&sh_card, 0, sizeof(sh_card));
 
-    /* GPIO 48-53 ALT0 = SDHOST (CLK, CMD, DAT0-3), pull-ups */
-    for (int pin = 48; pin <= 53; pin++) {
-        gpio_set_function(pin, GPIO_ALT0);
-    }
-    gpio_set_pull_mask(0x3F0000, 1, GPIO_PULL_UP);
+    sh_mux_pins();
 
     if (sh_power_on() < 0) {
         printf("[SDHOST] Power on failed\n");
@@ -490,6 +485,23 @@ static int sdhost_init(void) {
     }
     sh_card.rca = (resp[0] >> 16) & 0xFFFF;
 
+    if (!sh_card.rca || sh_cmd(9, sh_card.rca << 16, SH_RSP_136, resp) < 0)
+        return -1;
+    unsigned csd = resp[3] >> 30;
+    if (csd == 1 && sh_card.is_sdhc) {
+        uint32_t size = ((resp[2] & 63) << 16) | (resp[1] >> 16);
+        sh_card.sectors = ((uint64_t)size + 1) * 1024;
+    } else if (csd == 0 && !sh_card.is_sdhc) {
+        uint32_t size = ((resp[2] & 1023) << 2) | (resp[1] >> 30);
+        unsigned read_length = (resp[2] >> 16) & 15;
+        unsigned multiplier = ((resp[1] >> 15) & 7) + 2;
+        if (read_length < 9 || read_length > 11) return -1;
+        sh_card.sectors = ((uint64_t)size + 1) << (read_length + multiplier - 9);
+    } else {
+        printf("[SDHOST] Unsupported CSD structure %u\n", csd);
+        return -1;
+    }
+
     /* CMD7: select card (R1b) */
     if (sh_cmd(7, sh_card.rca << 16, SH_RSP_48 | SH_RSP_BUSY, resp) < 0) {
         printf("[SDHOST] CMD7 failed\n");
@@ -510,103 +522,55 @@ static int sdhost_init(void) {
     }
 
     /* 25 MHz data clock */
-    sh_set_clock(6250000);
+    sh_set_clock(25000000);
 
     sh_card.ready = 1;
-    printf("[SDHOST] Card ready (SDHC=%d, RCA=0x%x, up to 4-bit, 6.25 MHz)\n",
-           sh_card.is_sdhc, sh_card.rca);
+    printf("[SDHOST] Card ready (%llu sectors, SDHC=%d)\n",
+           (unsigned long long)sh_card.sectors, sh_card.is_sdhc);
     return 0;
 }
 
-/* --- Block API --- */
-
-/* The FIFO is only 16 words deep (~5us of headroom at 25MHz/4-bit), so any IRQ
- * landing mid-PIO overruns it. Linux runs PIO with interrupts disabled. */
-static uint64_t sh_irq_save(void) {
-    uint64_t daif;
-    __asm__ volatile("mrs %0, daif" : "=r"(daif));
-    __asm__ volatile("msr daifset, #2" ::: "memory");
-    return daif;
+uint64_t pi_sd_sectors(void) {
+    return sh_card.ready ? sh_card.sectors : 0;
 }
 
-static void sh_irq_restore(uint64_t daif) {
-    __asm__ volatile("msr daif, %0" :: "r"(daif) : "memory");
-}
-
-static int sh_read_blocks(uint32_t sector, void *buf, uint32_t count) {
-    uint32_t addr = sh_card.is_sdhc ? sector : sector * 512;
-
-    for (int attempt = 0; attempt < 3; attempt++) {
+int pi_sd_read_sector(void *context, uint64_t sector, unsigned char *out) {
+    (void)context;
+    if (!out || sector > UINT32_MAX || sector >= pi_sd_sectors() ||
+        (!sh_card.is_sdhc && sector > UINT32_MAX / 512)) return -5;
+    uint32_t address = (uint32_t)(sh_card.is_sdhc ? sector : sector * 512);
+    uint32_t bounce[128];
+    /* The serialized Pi worker runs with IRQ delivery masked. */
+    for (unsigned retry = 0; retry < 2; retry++) {
         sh_write(SDHBCT, 512);
-        sh_write(SDHBLC, count);
-
-        uint64_t daif = sh_irq_save();
-        int r = sh_cmd(count == 1 ? 17 : 18, addr, SH_RSP_48 | SH_DATA_READ, NULL);
-        if (r == 0) r = sh_pio_read((uint32_t *)buf, count);
-        if (r == 0 && count > 1) r = sh_cmd(12, 0, SH_RSP_48 | SH_RSP_BUSY, NULL);
-        sh_irq_restore(daif);
-        if (r == 0) return 0;
-
-        if (count > 1) sh_cmd(12, 0, SH_RSP_48 | SH_RSP_BUSY, NULL);
-        sh_write(SDHSTS, 0x7F8);
+        sh_write(SDHBLC, 1);
+        if (!sh_cmd(17, address, SH_RSP_48 | SH_DATA_READ, NULL) && !sh_pio_read(bounce, 1)) {
+            memcpy(out, bounce, sizeof(bounce));
+            return 0;
+        }
+        sh_write(SDHSTS, 0x7f8);
         delay_us(1000);
     }
-    return -1;
+    return -5;
 }
 
-static int sh_write_blocks(uint32_t sector, const void *buf, uint32_t count) {
-    uint32_t addr = sh_card.is_sdhc ? sector : sector * 512;
-
-    for (int attempt = 0; attempt < 3; attempt++) {
-        sh_write(SDHBCT, 512);
-        sh_write(SDHBLC, count);
-
-        uint64_t daif = sh_irq_save();
-        int r = sh_cmd(count == 1 ? 24 : 25, addr, SH_RSP_48 | SH_DATA_WRITE, NULL);
-        if (r == 0) r = sh_pio_write((const uint32_t *)buf, count);
-        if (r == 0 && count > 1) r = sh_cmd(12, 0, SH_RSP_48 | SH_RSP_BUSY, NULL);
-        sh_irq_restore(daif);
-        if (r == 0) return 0;
-
-        if (count > 1) sh_cmd(12, 0, SH_RSP_48 | SH_RSP_BUSY, NULL);
-        sh_write(SDHSTS, 0x7F8);
-        delay_us(1000);
-    }
-    return -1;
+int pi_sd_write_sector(void *context, uint64_t sector, const unsigned char *in) {
+    (void)context;
+    if(!in || sector>UINT32_MAX || sector>=pi_sd_sectors() ||
+       (!sh_card.is_sdhc && sector>UINT32_MAX/512) || sh_card.write_failed)return -5;
+    uint32_t bounce[128],response[4]; memcpy(bounce,in,sizeof(bounce));
+    uint32_t address=(uint32_t)(sh_card.is_sdhc?sector:sector*512);
+    sh_write(SDHBCT,512);sh_write(SDHBLC,1);
+    int rc=sh_cmd(24,address,SH_RSP_48|SH_DATA_WRITE,response);
+    if(!rc && (response[0]&UINT32_C(0xfdffe008)))rc=-5;
+    if(!rc)rc=sh_pio_write(bounce);
+    if(!rc)rc=sh_wait_card_ready();
+    if(rc){sh_card.write_failed=1;printf("[SDHOST] write fenced (%d)\n",rc);return -5;}
+    return 0;
 }
-
-/* --- hal_blk_* with Arasan fallback --- */
-
-
-
-
-
-static int use_arasan_fallback;
-
-/* WiFi needs the Arasan controller; it's only free when SDHOST owns the card */
-int sdhost_is_active(void) {
-    return sh_card.ready && !use_arasan_fallback;
-}
-
-int hal_blk_init(void) {
-    if (sdhost_init() == 0) {
-        return 0;
-    }
-    printf("[SDHOST] Failed; preserving Arasan for SDIO\n");
-    use_arasan_fallback = 1;
-    return -1;
-}
-
-int hal_blk_read(uint32_t sector, void *buf, uint32_t count) {
-    if (use_arasan_fallback) return -1;
-    if (!sh_card.ready || count == 0) return sh_card.ready ? 0 : -1;
-    disk_activity_led();
-    return sh_read_blocks(sector, buf, count);
-}
-
-int hal_blk_write(uint32_t sector, const void *buf, uint32_t count) {
-    if (use_arasan_fallback) return -1;
-    if (!sh_card.ready || count == 0) return sh_card.ready ? 0 : -1;
-    disk_activity_led();
-    return sh_write_blocks(sector, buf, count);
+int pi_sd_flush(void *context) {
+    (void)context;
+    if(!sh_card.ready||sh_card.write_failed)return -5;
+    int rc=sh_wait_card_ready();if(rc)sh_card.write_failed=1;
+    return rc;
 }

@@ -1,0 +1,9 @@
+arm_64bit=1
+kernel=kernel8.img
+kernel_address=0x80000
+device_tree=bcm2710-rpi-zero-2-w.dtb
+device_tree_address=0x08000000
+enable_uart=1
+init_uart_clock=48000000
+dtoverlay=disable-bt
+gpu_mem=64

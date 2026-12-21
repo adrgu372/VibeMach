@@ -11,14 +11,14 @@ static struct vp_pool pool;
 static uint16_t refs[HOST_FRAMES];
 static unsigned count[VM_THREADS], simultaneous[VM_THREADS], ready, go, claimed;
 static void invariant(void){
-    uint32_t all=0;unsigned owners=0;
+    uint64_t all=0;unsigned owners=0;
     for(unsigned c=0;c<VM_CPUS;c++){
         assert(!(all&s.runq[c]));all|=s.runq[c];
         if(s.current[c]>=0){owners++;assert(s.thread[s.current[c]].owner==(int)c);}
     }
     for(unsigned i=0;i<VM_THREADS;i++){
-        struct vm_slot *t=&s.thread[i];assert(!!(all&(1u<<i))==(t->state==READY));
-        if(t->state==READY){assert(t->queued>=0&&t->owner==-1);assert(s.runq[t->queued]&(1u<<i));}
+        struct vm_slot *t=&s.thread[i];assert(!!(all&(UINT64_C(1)<<i))==(t->state==READY));
+        if(t->state==READY){assert(t->queued>=0&&t->owner==-1);assert(s.runq[t->queued]&(UINT64_C(1)<<i));}
         if(t->state==RUNNING){assert(t->owner>=0&&t->queued==-1&&s.current[t->owner]==(int)i);}
     }
     assert(owners==s.active);
@@ -58,9 +58,18 @@ int main(void){
     assert(life_decode(l,24,VM_THREADS,old,20,1)==-1);life_close(&l[24]);
     l[24].generation=UINT32_MAX;assert(life_open(&l[24],20,1)==-1);
     unsigned first,n;assert(!vp_range(VP_BASE,VP_SIZE,&first,&n)&&first==0&&n==1);
-    assert(!vp_range(VP_BASE, (uint64_t)VP_SLOTS*VP_SIZE, &first, &n)&&first==0&&n==VP_SLOTS);
+    assert(!vp_range(VP_BASE, (uint64_t)VP_LEGACY_SLOTS*VP_SIZE, &first, &n)&&first==0&&n==VP_LEGACY_SLOTS);
+#if VM_GC_PAGES
+    assert(!vp_range(VM_GC_BASE,VM_GC_END-VM_GC_BASE,&first,&n));
+    assert(first==VP_NORMAL_SLOTS&&n==VM_GC_PAGES);
+    assert(vp_va(first)==VM_GC_BASE&&vp_va(first+n-1)==VM_GC_END-VP_SIZE);
+    assert(vp_range(VM_GC_BASE-VP_SIZE,VP_SIZE,&first,&n)==-22);
+    assert(vp_range(VM_GC_END-VP_SIZE,2*VP_SIZE,&first,&n)==-22);
+    assert(vp_range(VM_GC_END,VP_SIZE,&first,&n)==-22);
+#endif
+    assert(!vp_range(VM_ANON_EXT_BASE,(uint64_t)VM_ANON_EXT_PAGES*VP_SIZE,&first,&n)&&first==VP_LEGACY_SLOTS&&n==VM_ANON_EXT_PAGES);
     assert(vp_range(VP_BASE, (uint64_t)(VP_SLOTS+1)*VP_SIZE, &first, &n)==-22);
-    assert(vp_range(VP_BASE-1,VP_SIZE,&first,&n));assert(vp_range(VP_BASE,UINT64_MAX,&first,&n));assert(vp_range(VP_BASE+VP_SIZE*(VP_SLOTS-1),2*VP_SIZE,&first,&n));assert(vp_range(VP_BASE+1,VP_SIZE,&first,&n));assert(!vp_perm(7)&&vp_perm(6));
+    assert(vp_range(VP_BASE-1,VP_SIZE,&first,&n));assert(vp_range(VP_BASE,UINT64_MAX,&first,&n));assert(vp_range(VP_BASE+VP_SIZE*(VP_LEGACY_SLOTS-1),2*VP_SIZE,&first,&n));assert(vp_range(VP_BASE+1,VP_SIZE,&first,&n));assert(!vp_perm(7)&&vp_perm(6));
     vp_init(&pool, refs, HOST_FRAMES, 0x40000000);
     for(unsigned j=1;j<=HOST_FRAMES;j++)assert(vp_alloc(&pool)==j);
     assert(!vp_alloc(&pool)&&pool.used==HOST_FRAMES);assert(!vp_ref(&pool,1)&&!vp_put(&pool,1)&&pool.used==HOST_FRAMES);

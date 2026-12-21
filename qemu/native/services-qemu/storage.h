@@ -15,9 +15,9 @@ static inline void storage_drop_view(struct storage *s, struct vf_fs *v) {
 
 /* Bounded mount-time directory discovery; regular file data stays on disk.
  * Supports fast symlinks; other special files remain outside this profile. */
-static inline int storage_mount(struct storage *s,struct vf_fs *v){
+static inline int storage_mount_partition(struct storage *s,struct vf_fs *v,struct partition p){
     if (s->mounted) return -16;
-    struct partition p;int r=block_partition(&s->cache,&p);if(r)return r;if((r=ex_mount(&s->fs,&s->cache,p)))return r;
+    int r=ex_mount(&s->fs,&s->cache,p);if(r)return r;
     int root=vf_add(v,"/disk",VF_DIR,0,0);if(root<0)return root;s->inode[root]=2;
     unsigned queue[VF_NODES], count=1;
     queue[0]=(unsigned)root;
@@ -45,5 +45,6 @@ static inline int storage_mount(struct storage *s,struct vf_fs *v){
     s->mounted=1;return 0;
 bad: storage_drop_view(s,v);return r;
 }
+static inline int storage_mount(struct storage *s,struct vf_fs *v){if(s->mounted)return -16;struct partition p;int r=block_partition(&s->cache,&p);return r?r:storage_mount_partition(s,v,p);}
 static inline int storage_read(struct storage *s,unsigned idx,uint64_t off,void *buf,unsigned n){if(!s->mounted||idx>=VF_NODES||!s->inode[idx])return -5;struct ex_inode v;int r=ex_inode_get(&s->fs,s->inode[idx],&v);if(r)return r;if((v.mode&0xf000)!=0x8000)return -21;return ex_file_read(&s->fs,&v,off,buf,n);}
 #endif

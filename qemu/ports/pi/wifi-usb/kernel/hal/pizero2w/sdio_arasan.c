@@ -9,10 +9,8 @@
  * CMD52/CMD53 semantics: SDIO Simplified Specification.
  */
 
-#include "../hal.h"
-#include "../../printf.h"
-#include "../../klog.h"
-#include "../../string.h"
+#include "vm-pi-driver.h"
+#include "pi-gpio.h"
 #include "sdio_arasan.h"
 
 #define BCM_PERIPH_BASE     0x3F000000
@@ -92,7 +90,7 @@ static int sdio_ready;
 
 /* --- Mailbox (EMMC clock query) --- */
 
-static uint32_t __attribute__((aligned(16))) sdio_prop[32];
+static uint32_t __attribute__((aligned(64))) sdio_prop[32];
 
 static void cache_clean(const void *start, uint32_t len) {
     uintptr_t addr = (uintptr_t)start & ~63UL;
@@ -129,7 +127,7 @@ static uint32_t query_emmc_clock(void) {
     barrier();
 
     uint32_t start = hal_get_time_us();
-    while (*(volatile uint32_t *)(MBOX_BASE + 0x18) & 0x80000000) {
+    while (*(volatile uint32_t *)(MBOX_BASE + 0x38) & 0x80000000) {
         if (hal_get_time_us() - start > 1000000) return 100000000;
     }
     *(volatile uint32_t *)(MBOX_BASE + 0x20) = (addr & ~0xFU) | 8;
@@ -137,12 +135,13 @@ static uint32_t query_emmc_clock(void) {
 
     start = hal_get_time_us();
     for (;;) {
+        if (hal_get_time_us() - start > 1000000) return 100000000;
         while (*(volatile uint32_t *)(MBOX_BASE + 0x18) & 0x40000000) {
             if (hal_get_time_us() - start > 1000000) return 100000000;
         }
         barrier();
         uint32_t resp = *(volatile uint32_t *)(MBOX_BASE + 0x00);
-        if ((resp & 0xF) == 8) break;
+        if (resp == (addr | 8)) break;
     }
     barrier();
     cache_invalidate((void *)sdio_prop, sizeof(sdio_prop));
@@ -314,20 +313,20 @@ static int cmd53_data(uint32_t blocks, uint32_t blksz, int write) {
 }
 
 /* Protect the shared bounce buffer and avoid interrupt latency during PIO. */
-static uint32_t sdio_irq_save(void) {
-    uint32_t daif;
+static uint64_t sdio_irq_save(void) {
+    uint64_t daif;
     __asm__ volatile("mrs %0, daif" : "=r"(daif));
     __asm__ volatile("msr daifset, #2" ::: "memory");
     return daif;
 }
 
-static void sdio_irq_restore(uint32_t daif) {
+static void sdio_irq_restore(uint64_t daif) {
     __asm__ volatile("msr daif, %0" :: "r"(daif) : "memory");
 }
 
 static int cmd53_xfer(uint32_t fn, uint32_t addr, void *dst, const void *src,
                       uint32_t len, int block_mode, int increment) {
-    uint32_t daif = sdio_irq_save();
+    uint64_t daif = sdio_irq_save();
     int write = src != NULL;
     uint32_t blocks = block_mode ? len / SDIO_BLOCK_SIZE : 1;
     uint32_t blksz = block_mode ? SDIO_BLOCK_SIZE : len;
@@ -493,7 +492,6 @@ int sdio_arasan_init(void) {
     }
     uint32_t nfunc = (resp[0] >> 28) & 7;
     printf("[SDIO] CMD5 OK: OCR=0x%x, %u functions\n", resp[0] & 0xFFFFFF, nfunc);
-    klog_save("/vibeos.log");
     if (nfunc < 2) {
         printf("[SDIO] Expected at least 2 SDIO functions\n");
         return -1;

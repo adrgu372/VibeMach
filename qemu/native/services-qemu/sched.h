@@ -2,14 +2,20 @@
 #define VM_SMP_SCHED_H
 #include <stdint.h>
 #define VM_CPUS 4u
+#ifdef VM_TARGET_PI
 #define VM_THREADS 32u
 #define VM_PROCS 31u
+#else
+#define VM_THREADS 48u
+#define VM_PROCS 39u
+#endif
+_Static_assert(VM_THREADS<=64 && VM_PROCS<=64,"scheduler mask capacity");
 #define VM_ALL 15u
 #define VM_QUEUE 8u
 #define VM_PORTS 2u
 #define VM_SEND 1u
 #define VM_RECV 2u
-enum vm_state { FREE, READY, RUNNING, WAIT, SLEEP, DONE, FAULT, MUTEX_WAIT, SEM_WAIT, JOIN_WAIT, PIPE_WAIT, PORT_WAIT, IO_WAIT, NANO_SLEEP, SUSPENDED, CHILD_EVENT_WAIT, FUTEX_WAIT };
+enum vm_state { FREE, READY, RUNNING, WAIT, SLEEP, DONE, FAULT, MUTEX_WAIT, SEM_WAIT, JOIN_WAIT, PIPE_WAIT, PORT_WAIT, IO_WAIT, NANO_SLEEP, SUSPENDED, CHILD_EVENT_WAIT, FUTEX_WAIT, SIGNAL_WAIT };
 struct vm_msg { uint64_t from,value; };
 struct vm_port { unsigned head,count; struct vm_msg queue[VM_QUEUE]; };
 struct vm_proc { unsigned threads; uint8_t rights[VM_PORTS]; };
@@ -23,7 +29,7 @@ struct vm_sched {
     unsigned lock,active,peak,cpu_mask,steals,present;
     uint64_t clock;
     int current[VM_CPUS];
-    uint32_t runq[VM_CPUS];
+    uint64_t runq[VM_CPUS];
     struct vm_slot thread[VM_THREADS];
     struct vm_proc proc[VM_PROCS];
     struct vm_port port[VM_PORTS];
@@ -43,7 +49,7 @@ static inline void vm_init(struct vm_sched *s){
     for(unsigned c=0;c<VM_CPUS;c++)s->current[c]=-1;
     for(unsigned i=0;i<VM_THREADS;i++)s->thread[i]=(struct vm_slot){.owner=-1,.last=-1,.queued=-1,.affinity=VM_ALL,.priority=1};
 }
-static inline unsigned vm_load(uint32_t q){unsigned n=0;while(q){q&=q-1;n++;}return n;}
+static inline unsigned vm_load(uint64_t q){unsigned n=0;while(q){q&=q-1;n++;}return n;}
 static inline int vm_ready(struct vm_sched *s,unsigned i){
     if(i>=VM_THREADS)return -1;
     struct vm_slot *t=&s->thread[i];
@@ -54,13 +60,13 @@ static inline int vm_ready(struct vm_sched *s,unsigned i){
         unsigned n=vm_load(s->runq[c])+(s->current[c]!=-1);
         if(n<load||(n==load&&(int)c==t->last)){best=c;load=n;}
     }
-    t->queued=(int)best;t->state=READY;t->stamp=s->clock;s->runq[best]|=1u<<i;return 0;
+    t->queued=(int)best;t->state=READY;t->stamp=s->clock;s->runq[best]|=UINT64_C(1)<<i;return 0;
 }
 static inline int vm_claim(struct vm_sched *s,unsigned cpu){
     if(cpu>=VM_CPUS||!(s->present&(1u<<cpu))||s->current[cpu]!=-1)return -1;
     int best=-1;uint64_t score=0;
     /* Locality preference is small; age eventually beats base priority. */
-    for(unsigned q=0;q<VM_CPUS;q++)for(unsigned i=0;i<VM_THREADS;i++)if(s->runq[q]&(1u<<i)){
+    for(unsigned q=0;q<VM_CPUS;q++)for(unsigned i=0;i<VM_THREADS;i++)if(s->runq[q]&(UINT64_C(1)<<i)){
         struct vm_slot *t=&s->thread[i];if(t->state!=READY||t->queued!=(int)q||t->owner!=-1||!(t->affinity&(1u<<cpu)))continue;
         unsigned priority=t->inherited>t->priority?t->inherited:t->priority;
         uint64_t p=s->clock-t->stamp+4*priority+(q==cpu?2:0);
@@ -69,7 +75,7 @@ static inline int vm_claim(struct vm_sched *s,unsigned cpu){
     if(best<0)return -1;
     struct vm_slot *t=&s->thread[best];
     if(t->queued!=(int)cpu)s->steals++;
-    s->runq[t->queued]&=~(1u<<best);t->queued=-1;
+    s->runq[t->queued]&=~(UINT64_C(1)<<best);t->queued=-1;
     t->state=RUNNING;t->owner=(int)cpu;s->current[cpu]=best;
     if(t->last>=0&&t->last!=(int)cpu)t->migrations++;
     t->last=(int)cpu;t->mask|=1u<<cpu;t->dispatch++;s->clock++;s->cpu_mask|=1u<<cpu;
@@ -87,7 +93,7 @@ static inline int vm_suspend(struct vm_sched *s, unsigned id) {
     if (slot->state == FREE || slot->state == DONE || slot->state == FAULT) return -1;
     if (slot->state == READY) {
         if (slot->queued < 0 || slot->owner != -1) return -1;
-        s->runq[slot->queued] &= ~(UINT32_C(1) << id);
+        s->runq[slot->queued] &= ~(UINT64_C(1) << id);
         slot->queued = -1;
         slot->state = SUSPENDED;
     }
@@ -117,16 +123,16 @@ static inline int vm_recv(struct vm_sched *s,unsigned i,unsigned port,struct vm_
 }
 /* Bounded FIFO of scheduler slots. The scheduler lock protects membership. */
 struct vm_waitq {
-    uint32_t present;
+    uint64_t present;
     unsigned head, count;
     uint8_t entries[VM_THREADS];
 };
 
 static inline int vm_wait_add(struct vm_waitq *q, unsigned thread) {
     if (thread >= VM_THREADS || q->count == VM_THREADS ||
-        (q->present & (UINT32_C(1) << thread))) return -1;
+        (q->present & (UINT64_C(1) << thread))) return -1;
     q->entries[(q->head + q->count) % VM_THREADS] = (uint8_t)thread;
-    q->present |= UINT32_C(1) << thread;
+    q->present |= UINT64_C(1) << thread;
     q->count++;
     return 0;
 }
@@ -136,7 +142,7 @@ static inline int vm_wait_pop(struct vm_waitq *q) {
     unsigned thread = q->entries[q->head];
     q->head = (q->head + 1) % VM_THREADS;
     q->count--;
-    q->present &= ~(UINT32_C(1) << thread);
+    q->present &= ~(UINT64_C(1) << thread);
     return (int)thread;
 }
 /* One lab mutex and counting semaphore, scoped to a single task. */
