@@ -80,7 +80,7 @@ Când `wifi status` arată `associated`, DHCP pornește automat și `ip` afișea
 
 ## 4. VibeWeb pe Pi
 
-În desktop, meniul **Start** conține aplicația **VibeWeb**. Lansarea eliberează display-ul Pi, pornește browserul full-screen pe `/disk/start.html`, iar **Esc** închide browserul și revine în desktop (desktopul reia framebuffer-ul).
+În desktop, meniul **Start** conține aplicația **VibeWeb**. Se deschide ca fereastră normală VibeDesktop, cu bară de titlu, minimize/maximize/close și redimensionare; browserul rulează într-un proces separat și desenează prin suprafață partajată, iar desktopul rămâne responsiv în timpul lansării. Pagina implicită este `/disk/start.html`; **Esc** sau butonul close închide fereastra.
 
 Test offline din consolă (fără rețea):
 

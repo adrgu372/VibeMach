@@ -20,4 +20,4 @@ qemu-system-aarch64 -M virt,gic-version=2,secure=off,virtualization=off -cpu cor
   -device virtio-blk-device,drive=disk0 -append vibemach.desktop=1
 ```
 
-În desktop, deschide meniul **Start** și alege **VibeWeb** (sau caută `vibeweb`). Browserul pornește pe `/disk/start.html`; **Esc** revine în desktop. Fișierul `.img` poate fi copiat înainte de utilizare pentru a păstra datele; nu porni două instanțe pe același fișier.
+În desktop, deschide meniul **Start** și alege **VibeWeb** (sau caută `vibeweb`). Browserul se deschide ca fereastră redimensionabilă cu bară de titlu și butoane minimize/maximize/close, pe pagina `/disk/start.html`. Fișierul `.img` poate fi copiat înainte de utilizare pentru a păstra datele; nu porni două instanțe pe același fișier.

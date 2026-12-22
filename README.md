@@ -16,7 +16,7 @@ VibeMach is an experimental hobby OS, not a Linux distribution. It has a custom 
 
 ### What is included
 
-- **VibeWeb** — native ARM64 browser built on litehtml + libcurl/OpenSSL + FreeType/HarfBuzz, with libcurl HTTP/HTTPS and certificate verification, PNG/JPEG/GIF/BMP/SVG subset, gradients, opacity, masks and compositing, and a LibJS bridge over the litehtml DOM. In the QEMU and Pi desktops it is an application in the **Start** menu: launching it releases the display, renders full-screen, and **Esc** returns to the desktop. The older LibWeb/LibJS local engine remains available for `--page` tests.
+- **VibeWeb** — native ARM64 browser built on litehtml + libcurl/OpenSSL + FreeType/HarfBuzz, with libcurl HTTP/HTTPS and certificate verification, PNG/JPEG/GIF/BMP/SVG subset, gradients, opacity, masks and compositing, and a LibJS bridge over the litehtml DOM. In the QEMU and Pi desktops it is a normal desktop window in the **Start** menu, with a title bar and minimize/maximize/close buttons, resizing and moving. The browser runs in a separate process over a shared framebuffer, so startup is incremental and the desktop stays responsive; **Esc** or the close button closes the window. The older LibWeb/LibJS local engine remains available for `--page` tests.
 - **VibeTerm** — interactive PTY terminal with job control, stdin/stdout/stderr inheritance, canonical/raw modes, ANSI/VT100, alternate screen, scrollback, resize and UTF-8. Dash, Nano and VibeAgent work interactively.
 - **Notepad / VibeStudio** — dynamic heap-backed editing up to 4 MiB, UTF-8 text and diacritics, syntax highlighting for C/C++, Shell, Makefile and JSON.
 - **Unix tools** — `/bin/vibeutils` provides common commands (`ls`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `grep`, `chmod`, `find`, `seq`, `sort`, `wc`, `stat`, `which`, and more). Active VibePkg executables are resolved through PATH and `/bin/NAME` aliases.
@@ -26,7 +26,7 @@ VibeMach is an experimental hobby OS, not a Linux distribution. It has a custom 
 
 Download the `.img.xz` asset from the release, then choose **Use custom** in Raspberry Pi Imager and select a spare microSD card. Flashing erases the selected card. The compressed image expands to 256 MiB. Instructions for desktop, terminal, Wi-Fi, VibeWeb, VibeAgent and QEMU acceptance tests are included in `raspberry-pi/README-Pi-Browser-VibeAgent.md` inside the source archive.
 
-For QEMU, extract `VibeMach-QEMU-0.5.9.zip` and follow `README.md` inside it, or use the standalone `qemu-image/VibeMach-QEMU-0.5.9-Browser.img.xz` with `kernel.img` from the bundle. `python3 run-qemu.py --developer` selects the browser-ready disk automatically; open **Start → VibeWeb** (or press Meta and type `vibeweb`). Typical launch:
+For QEMU, extract `VibeMach-QEMU-0.5.9.zip` and follow `README.md` inside it, or use the standalone `qemu-image/VibeMach-QEMU-0.5.9-Browser.img.xz` with `kernel.img` from the bundle. `python3 run-qemu.py --developer` selects the browser-ready disk automatically; open **Start → VibeWeb** (or press Meta and type `vibeweb`); it opens as a resizable window with minimize/maximize/close controls. Typical launch:
 
 ```sh
 sh vibeweb.sh --interactive
@@ -42,7 +42,7 @@ See [release notes](RELEASE-NOTES.md) and [SHA-256 checksums](SHA256SUMS).
 
 ### Validation and limits
 
-Host tests passed for the desktop/VT terminal, dynamic Notepad, PTY/termios, coreutils applets, shell resolution and the VibeWeb launcher. QEMU developer and Unix suites passed. The QEMU browser app test launched VibeWeb from the Start menu, rendered `/disk/start.html`, returned to the desktop with Esc and verified the desktop repaint. The Raspberry Pi image passed the `raspi3ap` acceptance test for default desktop, USB keyboard shortcut to console, interactive Dash, Nano save/readback, chmod/ext4 permissions, VibeAgent config/OpenSSL initialization, VibeWeb rendering and clean shutdown, and it was verified through the desktop terminal with `dash -i`. V3D 2D compositing is still future work and WebP remains unsupported in the browser.
+Host tests passed for the desktop/VT terminal, dynamic Notepad, PTY/termios, coreutils applets, shell resolution and the VibeWeb launcher. QEMU developer and Unix suites passed. The QEMU browser app test launched VibeWeb from the Start menu as a desktop window, rendered `/disk/start.html`, forwarded keyboard input, closed the window from its title bar and verified the desktop repaint. The Raspberry Pi image passed the `raspi3ap` acceptance test for default desktop, USB keyboard shortcut to console, interactive Dash, Nano save/readback, chmod/ext4 permissions, VibeAgent config/OpenSSL initialization, VibeWeb rendering and clean shutdown, and it was verified through the desktop terminal with `dash -i`. V3D 2D compositing is still future work and WebP remains unsupported in the browser.
 
 The root-level `qemu/` and `raspberry-pi/` directories now contain the 0.5.9 QEMU kernel/desktop/ports sources and the Raspberry Pi Zero 2 W source, boot files and kernel. The `legacy/`, `docs/` and `tools/` directories are preserved from the earlier public checkpoint; existing tags and Git history are retained.
 
