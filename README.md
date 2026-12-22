@@ -26,7 +26,7 @@ VibeMach is an experimental hobby OS, not a Linux distribution. It has a custom 
 
 Download the `.img.xz` asset from the release, then choose **Use custom** in Raspberry Pi Imager and select a spare microSD card. Flashing erases the selected card. The compressed image expands to 256 MiB. Instructions for desktop, terminal, Wi-Fi, VibeWeb, VibeAgent and QEMU acceptance tests are included in `raspberry-pi/README-Pi-Browser-VibeAgent.md` inside the source archive.
 
-For QEMU, extract `VibeMach-QEMU-0.5.9.zip` and follow `README.md` inside it, or use the standalone `qemu-image/VibeMach-QEMU-0.5.9-Browser.img.xz` with `kernel.img` from the bundle. `python3 run-qemu.py --developer` selects the browser-ready disk automatically; open **Start → VibeWeb** (or press Meta and type `vibeweb`); it opens as a resizable window with minimize/maximize/close controls. Typical launch:
+For QEMU, extract `VibeMach-QEMU-0.5.9.zip` and follow `README.md` inside it, or use the standalone `qemu-image/VibeMach-QEMU-0.5.9-Browser.img.xz` with `kernel.img` from the bundle. `python3 run-qemu.py --developer` selects the browser-ready disk automatically and creates a fresh `data-browser-059-window.ext4` on first launch (older persistent disks are left untouched); open **Start → VibeWeb** (or press Meta and type `vibeweb`); it opens as a resizable window with minimize/maximize/close controls. Typical launch:
 
 ```sh
 sh vibeweb.sh --interactive

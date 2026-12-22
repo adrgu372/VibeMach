@@ -27,6 +27,7 @@ A cumulative native ARM64 release for QEMU and Raspberry Pi Zero 2 W. VibeMach i
 - QEMU Unix suite (`test-qemu-unix.py`): PASS, including Dash pipeline, GNU Make jobs, Nano save/readback and Ctrl-Z/jobs/bg/fg/Ctrl-C job control.
 - Extracted QEMU bundle `test-qemu-unix.py` and VibeWeb HTTP link/back browser check: PASS.
 - `test-qemu-browser-app.py`: PASS — Start-menu VibeWeb desktop window, start.html render, keyboard F5 forwarding, titlebar close and desktop repaint.
+- QEMU launcher uses a fresh `data-browser-059-window.ext4` disk name so an older persistent disk with a pre-window `/vibeweb` binary cannot make the window close immediately on launch.
 - Pi image desktop terminal and interactive Dash (`dash -i`) were verified under QEMU `raspi3ap` and by disk readback.
 - Raspberry Pi image `test-browser-image.py` (`raspi3ap`): PASS for default desktop, USB Ctrl+Alt+F1 console shortcut, interactive Dash input, Nano navigation/save/readback, chmod numeric/symbolic + EXT4 access checks, VibeAgent config/OpenSSL initialization with BCM2837 entropy, VibeWeb render and clean shutdown. Desktop terminal `dash -i` was also verified by QMP keyboard input and disk readback.
 
