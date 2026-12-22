@@ -20,6 +20,6 @@ enum vm_memory_protection { VM_PROT_READ = 4, VM_PROT_WRITE = 2, VM_PROT_NONE = 
 #define VM_GC_END (VM_GC_BASE + (uint64_t)VM_GC_PAGES * VM_ANON_PAGE_BYTES)
 /* Additional non-contiguous arena; legacy addresses remain valid. */
 #define VM_ANON_EXT_BASE 0x82000000ULL
-#define VM_ANON_EXT_PAGES 49152u /* 192 MiB, demand paged */
+#define VM_ANON_EXT_PAGES 98304u /* 384 MiB, demand paged */
 
 #endif

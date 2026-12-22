@@ -4,7 +4,7 @@ A cumulative native ARM64 release for QEMU and Raspberry Pi Zero 2 W. VibeMach i
 
 ## Highlights
 
-- **VibeWeb**: native litehtml browser with libcurl/OpenSSL HTTPS (certificate and hostname verification in the tested CA/mismatch paths), PNG/JPEG/GIF/BMP and SVG subset, gradients, opacity/masks/compositing, forms, links, back/forward/reload, and a LibJS bridge over the litehtml DOM. Existing local LibWeb/LibJS pages remain available.
+- **VibeWeb**: native litehtml browser with libcurl/OpenSSL HTTPS (certificate and hostname verification in the tested CA/mismatch paths), PNG/JPEG/GIF/BMP and SVG subset, gradients, opacity/masks/compositing, forms, links, back/forward/reload, and a LibJS bridge over the litehtml DOM. It is now a desktop application in the Start menu: launching it releases the display, opens `/disk/start.html`, and Esc restores the desktop. Existing local LibWeb/LibJS pages remain available.
 - **VibeTerm**: full PTY terminal in the desktop with session and foreground process groups, stdin/stdout/stderr inheritance, job control, ANSI/VT100 colors/cursor/alternate screen/scrollback, resize, UTF-8 and terminal replies. Interactive `dash -i` works in the Pi image desktop terminal after PTY session inheritance was corrected; Nano and VibeAgent work in the same terminal.
 - **Notepad / VibeStudio**: removed the 8 KiB per-file limit; heap-backed dynamic buffers up to 4 MiB, efficient load/save, full UTF-8 editing and diacritics, and syntax highlighting for C/C++, Shell, Makefile and JSON.
 - **Unix coreutils**: `/bin/vibeutils` multi-call applets expose common commands in PATH; shell PATH resolution finds active VibePkg executables in `/disk/apps/NAME/active/...` and version directories, and the kernel installs `/bin/NAME` aliases at boot.
@@ -13,7 +13,8 @@ A cumulative native ARM64 release for QEMU and Raspberry Pi Zero 2 W. VibeMach i
 
 ## Assets
 
-- **VibeMach-QEMU-0.5.9.zip** — runnable QEMU bundle: `developer-full` kernel and disks, launchers, VibeWeb browser/native binaries, fixtures, VibeAgent source/package and tests.
+- **VibeMach-QEMU-0.5.9.zip** — runnable QEMU bundle: `developer-full` kernel and disks (including `browser-ready.ext4`), launchers, VibeWeb browser/native binaries, fixtures, VibeAgent source/package and tests.
+- **VibeMach-QEMU-0.5.9-Browser.img.xz** — complete EXT4 QEMU disk image with VibeWeb installed as a desktop app, `/start.html` and `/ca.pem`; pair with `kernel.img` in the QEMU bundle.
 - **VibeMach-Raspberry-Pi-Zero-2-W-0.5.9-Browser-VibeAgent-Terminal-Notepad.img.xz** — complete bootable microSD image (256 MiB uncompressed). Flash with Raspberry Pi Imager "Use custom" on a spare card.
 - **VibeMach-0.5.9-Source.zip** — cumulative source, build scripts, tests, vendor notices and sanitized VibeAgent source.
 - **SHA256SUMS.txt** — verify assets with `sha256sum -c SHA256SUMS.txt`.
@@ -25,6 +26,8 @@ A cumulative native ARM64 release for QEMU and Raspberry Pi Zero 2 W. VibeMach i
 - QEMU developer suite (`test-qemu-developer.py --skip-self-rebuild`): PASS, including streaming VibePkg build/install/launch through PATH.
 - QEMU Unix suite (`test-qemu-unix.py`): PASS, including Dash pipeline, GNU Make jobs, Nano save/readback and Ctrl-Z/jobs/bg/fg/Ctrl-C job control.
 - Extracted QEMU bundle `test-qemu-unix.py` and VibeWeb HTTP link/back browser check: PASS.
+- `test-qemu-browser-app.py`: PASS — Start-menu VibeWeb launch, start.html render, Esc return and desktop repaint.
+- Pi image desktop terminal and Start-menu VibeWeb launch were also verified under QEMU `raspi3ap`.
 - Raspberry Pi image `test-browser-image.py` (`raspi3ap`): PASS for default desktop, USB Ctrl+Alt+F1 console shortcut, interactive Dash input, Nano navigation/save/readback, chmod numeric/symbolic + EXT4 access checks, VibeAgent config/OpenSSL initialization with BCM2837 entropy, VibeWeb render and clean shutdown. Desktop terminal `dash -i` was also verified by QMP keyboard input and disk readback.
 
 ## Limits

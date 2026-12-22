@@ -90,3 +90,40 @@ for p in root.rglob('*'):
     s=p.read_text();t=re.sub(r'\bsvc\s+#?0\b','svc #1',s)
     if s!=t:p.write_text(t)
 print('[PORT] Patched pinned musl AArch64: static, experimental per-thread TLS, syscall adapter; raw direct Linux SVC blocked')
+
+
+# VibeMach experimental mallocng tuning.
+p = root / "src/malloc/mallocng/malloc.c"
+s = p.read_text()
+
+changes = [
+    (
+        "while (i<2 && 4*small_cnt_tab[sc][i] > usage)",
+        "while (i<2 && 4*small_cnt_tab[sc][i] > usage && usage<16)"
+    ),
+    (
+        "while (!(cnt&1) && 4*cnt > usage)",
+        "while (!(cnt&1) && 4*cnt > usage && (usage<16 || size>4096))"
+    ),
+    (
+        "int nosmall = is_bouncing(sc);",
+        "int nosmall = is_bouncing(sc) || (usage>=16 && size<=4096);"
+    )
+]
+
+for old, new in changes:
+    assert s.count(old) == 1
+    s = s.replace(old, new)
+
+p.write_text(s)
+
+p = root / "src/malloc/mallocng/free.c"
+s = p.read_text()
+
+old = "if (!is_bouncing(sc)) return 1;"
+new = "if (!is_bouncing(sc) && g->maplen>16) return 1;"
+
+assert s.count(old) == 1
+p.write_text(s.replace(old, new))
+
+print("[PORT] VibeMach mallocng tuning enabled")

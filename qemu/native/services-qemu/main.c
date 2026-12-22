@@ -443,7 +443,67 @@ static void replace_page(unsigned p,unsigned j,uint64_t d){
 static uint64_t slot_desc(const struct vp_slot *v){return v->frame&&(v->perm&VP_R)?user_page(vp_address(&pool,v->frame),v->cow?(v->perm&~VP_W):v->perm):0;}
 static unsigned frame_new(void){unsigned f=vp_alloc(&pool);if(f)memset(vp_address(&pool,f),0,VP_SIZE);return f;}
 static void frame_drop(unsigned f){if(f&&vp_put(&pool,f))fail("page refcount");}
-static void unmap_slot(unsigned p,unsigned j){struct vp_slot *v=&arena[p][j];replace_page(p,j,0);frame_drop(v->frame);*v=(struct vp_slot){0};}
+/* Cache only facts that remain true until unmap_slot clears a page. */
+#define VM_SCAN_BLOCK 64u
+struct vm_scan_cache {
+    unsigned prefix[2];
+    unsigned char full[(VP_NORMAL_SLOTS+VM_SCAN_BLOCK-1)/VM_SCAN_BLOCK];
+    uint64_t calls, checked, skipped, cycles;
+};
+static struct vm_scan_cache vm_scan[VM_PROCS];
+static void vm_scan_unmap(unsigned p,unsigned j){
+    if(j>=VP_NORMAL_SLOTS)return;
+    struct vm_scan_cache *c=&vm_scan[p];
+    unsigned ext=j>=VP_LEGACY_SLOTS,begin=ext?VP_LEGACY_SLOTS:0;
+    if(j-begin<c->prefix[ext])c->prefix[ext]=j-begin;
+    c->full[j/VM_SCAN_BLOCK]=0;
+}
+static int vm_find_run(unsigned p,unsigned need,unsigned extended_first,unsigned *first){
+    if(!need||need>VM_ANON_EXT_PAGES)return -22;
+    struct vm_scan_cache *c=&vm_scan[p];
+    const struct vp_slot *slots=arena[p];
+    uint64_t start=now(),checked=0,skipped=0;
+    int rc=-12;
+    for(unsigned pass=0;pass<2;pass++){
+        unsigned ext=!!extended_first ^ pass;
+        unsigned begin=ext?VP_LEGACY_SLOTS:0,end=ext?VP_NORMAL_SLOTS:VP_LEGACY_SLOTS;
+        if(need>end-begin)continue;
+        unsigned j=begin+c->prefix[ext],run=0;
+        skipped+=c->prefix[ext];
+        while(j<end){
+            unsigned block=j/VM_SCAN_BLOCK;
+            unsigned stop=(block+1)*VM_SCAN_BLOCK;
+            if(stop>end)stop=end;
+            unsigned complete=(j%VM_SCAN_BLOCK==0 && stop-j==VM_SCAN_BLOCK);
+            if(complete && c->full[block]){
+                if(j==begin+c->prefix[ext])c->prefix[ext]+=stop-j;
+                skipped+=stop-j;j=stop;run=0;continue;
+            }
+            unsigned all_used=complete;
+            for(;j<stop;j++){
+                checked++;
+                if(slots[j].perm){
+                    run=0;
+                    if(j==begin+c->prefix[ext])c->prefix[ext]++;
+                }else{
+                    all_used=0;
+                    if(++run==need){*first=j+1-need;rc=0;goto done;}
+                }
+            }
+            if(all_used)c->full[block]=1;
+        }
+    }
+done:
+    c->calls++;c->checked+=checked;c->skipped+=skipped;c->cycles+=now()-start;
+    if((c->calls&255u)==0||rc){
+        puts("[VM-PERF] proc=");dec(p);puts(" calls=");hex(c->calls);
+        puts(" checked=");hex(c->checked);puts(" skipped=");hex(c->skipped);
+        puts(" search_ms=");dec((unsigned)(frequency?(c->cycles/frequency)*1000u+((c->cycles%frequency)*1000u)/frequency:0));
+        puts("\n");
+    }
+    return rc;
+}
+static void unmap_slot(unsigned p,unsigned j){vm_scan_unmap(p,j);struct vp_slot *v=&arena[p][j];replace_page(p,j,0);frame_drop(v->frame);*v=(struct vp_slot){0};}
 static int map_anon(unsigned p,uint64_t a,uint64_t len,uint64_t prot){
     unsigned j,n;if(vp_range(a,len,&j,&n)||!vp_map_perm(prot))return -22;
     for(unsigned k=j;k<j+n;k++)if(arena[p][k].perm)return -17;
@@ -1675,7 +1735,7 @@ static int64_t file_map_private(unsigned p,uint64_t fd,uint64_t ptr){
     int rc=file_map_range(size,&req);if(rc)return rc;
     unsigned first,count=(unsigned)(req.length/VP_SIZE);
     if(count>vp_free_count(&pool))return -12;
-    rc=vp_find_run(arena[p],count,extended_task[p],&first);if(rc)return rc;
+    rc=vm_find_run(p,count,extended_task[p],&first);if(rc)return rc;
     unsigned reserved=0;
     /* Reserve the whole run first. Other threads may demand existing
        mappings while disk waits release the scheduler lock. */
@@ -1709,7 +1769,7 @@ static int64_t memfd_map(unsigned p,uint64_t fd,uint64_t ptr){
     unsigned need=(unsigned)(r.length/VP_SIZE),first;
     if(r.offset/VP_SIZE>=mem->pages||need>mem->pages-r.offset/VP_SIZE)return -22;
     unsigned start=(unsigned)(r.offset/VP_SIZE);
-    int rc=vp_find_run(arena[p],need,1,&first);if(rc)return rc;
+    int rc=vm_find_run(p,need,1,&first);if(rc)return rc;
     for(unsigned j=0;j<need;j++){unsigned frame=mem->frame[start+j];if(!frame||pool.refs[frame-1]>=VP_RESERVED-1)return -23;}
     for(unsigned j=0;j<need;j++){
         unsigned frame=mem->frame[start+j];if(vp_ref(&pool,frame))fail("memfd map preflight");
@@ -2757,8 +2817,25 @@ static enum vm_state user_svc(unsigned i,uint64_t tick){
             uint64_t len=a,prot=x[1];x[0]=(uint64_t)-22;
             if(len&&len<=VP_NORMAL_SLOTS*VP_SIZE&&!(len&(VP_SIZE-1))&&vp_map_perm(prot)){
                 unsigned first;x[0]=(uint64_t)-12;
-                if(!vp_find_run(arena[s->proc],(unsigned)(len/VP_SIZE),extended_task[s->proc],&first)){
+                if(!vm_find_run(s->proc,(unsigned)(len/VP_SIZE),extended_task[s->proc],&first)){
                     uint64_t addr=vp_va(first);if(!map_anon(s->proc,addr,len,prot))x[0]=addr;
+                }else{
+                    unsigned free=0,run=0,largest=0;
+                    for(unsigned j=VP_LEGACY_SLOTS;j<VP_NORMAL_SLOTS;j++){
+                        if(!arena[s->proc][j].perm){
+                            free++;
+                            if(++run>largest)largest=run;
+                        }else run=0;
+                    }
+                    puts("[VM-DIAG] request_bytes=");
+                    hex(len);
+                    puts(" virtual_free_KiB=");
+                    dec(free*4);
+                    puts(" largest_block_KiB=");
+                    dec(largest*4);
+                    puts(" physical_free_KiB=");
+                    dec(vp_free_count(&pool)*4);
+                    puts("\n");
                 }
             }break;
         }
@@ -3046,7 +3123,11 @@ static enum vm_state svc(unsigned i,unsigned cpu,uint64_t tick){
         else{clear_tid[i]=a;x[0]=thread_tid(i);}
         return READY;
     }
-    if(phase==2&&(op==VM_SYS_MAP_ANY||op==VM_SYS_MAP_ANON||op==VM_SYS_UNMAP||op==VM_SYS_PROTECT))return queue_fs_svc(i);
+    if(phase==2&&(op==VM_SYS_MAP_ANY||op==VM_SYS_MAP_ANON||op==VM_SYS_UNMAP||op==VM_SYS_PROTECT)){
+        if(!fs_active&&!fs_waiters.count&&!fs_pending_close)
+            return user_svc(i,tick);
+        return queue_fs_svc(i);
+    }
     /* Native VM operations must work in both the regression and production
      * EL0 phases. All enter here under the scheduler lock, after switching
      * to the kernel page tables. Never defer these to the filesystem worker. */
@@ -3284,6 +3365,17 @@ static void start_userspace(void){
         puts("[STORAGE] VirtIO Block online; sectors=");
 #endif
         dec((unsigned)disk.cache.dev.sectors);puts("\n[EXT4] mounted /disk read-only; block size=");dec(disk.fs.bs);puts("\n");int pr=persist_enable(&persistent,&disk,&vfs);if(!pr){puts("[PERSIST] fixed-file writes enabled; flush negotiated\n");int tr=tx_enable(&txn,&disk,&persistent);if(!tr)puts("[JBD2] metadata operations enabled; audited allocation\n");else {puts("[JBD2] create disabled; code=");hex((uint64_t)(int64_t)tr);puts("\n");}}else{puts("[PERSIST] read-only; code=");hex((uint64_t)(int64_t)pr);puts("\n");}}
+#ifndef VM_TARGET_PI
+    if(net_online()){
+        struct vm_dhcp_info info;
+        uint8_t mac[6];
+        vd_info(&network,ticks(),&info);
+        if(info.dns)
+            (void)vn_route(&network,info.dns,mac);
+        if(network.info.gateway)
+            (void)vn_route(&network,network.info.gateway,mac);
+    }
+#endif
     install_vpkg_aliases();
     int idx=vf_lookup(&vfs,"/sbin/init");if(idx<0)fail("missing init");
     proc_busy[0]=1;sched.proc[0].threads=1;vm_live[0]=1;invalidate_asid(0);if(file_elf(0,0,&vfs.node[idx]))fail("init ELF");if(launch_request(0,0,"/sbin/init"))fail("init argv");launch_stack(0);vx_new(0);proc_caps[0]=VM_CAP_ALL;proc_umask[0]=022;stdio_open(0);enqueue(0);puts("[VFS] InitRAMFS mounted read-only; starting PID 1\n");ipi(present_cpus);

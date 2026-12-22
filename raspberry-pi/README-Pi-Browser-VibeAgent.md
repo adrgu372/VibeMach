@@ -80,7 +80,9 @@ Când `wifi status` arată `associated`, DHCP pornește automat și `ip` afișea
 
 ## 4. VibeWeb pe Pi
 
-Test offline (fără rețea):
+În desktop, meniul **Start** conține aplicația **VibeWeb**. Lansarea eliberează display-ul Pi, pornește browserul full-screen pe `/disk/start.html`, iar **Esc** închide browserul și revine în desktop (desktopul reia framebuffer-ul).
+
+Test offline din consolă (fără rețea):
 
 ```
 run /disk/vibeweb /disk/start.html display

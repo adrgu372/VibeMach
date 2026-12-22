@@ -34,6 +34,8 @@ _Static_assert(SCREEN_WIDTH*TILE*4<=65536,"bounded blit");
 #define CALC 6
 #define STORE 7
 #define PLAYER 8
+#define BROWSER_ENTRY 1000
+#define MENU_ROWS (MAX_WINDOWS+1)
 #define C(c) (0xff000000u|(c))
 #define INK (dark_theme?C(0xe4e9ef):C(0x24364b))
 #define MUTED (dark_theme?C(0xa6b1bc):C(0x63778c))
@@ -166,6 +168,7 @@ static const char *note_cp_ptr(const char *p,const char *end){
 }
 static void center(int x,int y,int w,const char *s,uint32_t c){text(x+(w-textwidth(s,0))/2,y,s,c,0);}
 static void button(int x,int y,int w,const char *s,int primary){roundrect(x,y,w,24,5,primary?BLUE:LINE,255);center(x,y+3,w,s,primary?C(0xffffff):INK);}
+static void browser_icon(int x,int y,int s){roundrect(x,y,s,s,9,C(0x1f7a8c),255);circle(x+s/2,y+s/2,s/3,C(0xe8f6ff));circle(x+s/2,y+s/2,s/7,C(0x1f7a8c));line(x+s/2,y+5,x+s/2,y+s-5,C(0x1f7a8c));line(x+5,y+s/2,x+s-5,y+s/2,C(0x1f7a8c));}
 static void icon(int i,int x,int y,int s){roundrect(x,y,s,s,9,iconcolors[i],255);int a=x+8,b=y+8,w=s-16;switch(i){case NOTES:roundrect(a,b,w,w,3,C(0xffffff),255);for(int k=0;k<3;k++)rect(a+3,b+5+5*k,w-6,1,C(0xb18a3d));break;case FILES:roundrect(a,b+3,w,w-3,3,C(0xcfe8ff),255);roundrect(a,b,w/2,8,2,C(0xe7f4ff),255);break;case TERM:roundrect(a,b,w,w,3,C(0x102234),255);line(a+3,b+5,a+7,b+9,TGREEN);line(a+7,b+9,a+3,b+13,TGREEN);rect(a+10,b+13,8,2,TGREEN);break;case MONITOR:for(int k=0;k<3;k++)rect(a+k*7,b+w-(k+1)*5,4,(k+1)*5,C(0xffffff));break;case NETWORK:for(int k=0;k<4;k++)rect(a+k*5,b+w-(k+1)*4,3,(k+1)*4,C(0xffffff));break;case CALC:rect(a,b,w,w,C(0x253547));for(int k=0;k<4;k++)rect(a+3+(k%2)*6,b+3+(k/2)*6,4,4,C(0xe4eff7));break;case STORE:rect(a,b+3,w,w-3,C(0xe4eff7));rect(a+w/3,b,w/3,5,C(0xe4eff7));rect(a+w/2-1,b+6,3,w-7,C(0x32958a));break;case PLAYER:roundrect(a,b,w,w,3,C(0x30212e),255);for(int k=0;k<w-6;k++)rect(a+4+k,b+3+k/2,1,w-6-k,C(0xffffff));break;case SETTINGS:circle(x+s/2,y+s/2,s/4,C(0xe1e8ef));circle(x+s/2,y+s/2,s/8,iconcolors[i]);break;}}
 
 /* Document model from VibeNote 0.1. No framebuffer ownership in the client. */
@@ -557,6 +560,7 @@ static void draw_monitor(window_t *w){int x=w->x+12,y=w->y+TITLE_BAR_HEIGHT+12;c
 #define TRAY_X (SCREEN_WIDTH-160)
 #include "network_ui.h"
 static int menu_item(int);
+static void browser_launch(void);
 static int dock_hit(int,int);
 static int launcher_hit(int,int);
 static void menu_damage(void);
@@ -574,7 +578,7 @@ static void draw_window(int i){window_t *w=&windows[i];if(!w->active||w->minimiz
 #define DOCK_STEP 46
 #define MENU_X 8
 #define MENU_W 440
-#define MENU_H 502
+#define MENU_H 544
 #define MENU_Y (BOTTOM-MENU_H-4)
 #include "tray_ui.h"
 static void menu_damage(void){add_damage(MENU_X-9,MENU_Y-9,MENU_W+18,MENU_H+20);}
@@ -586,11 +590,12 @@ static int dock_visible(int i){return (pinned_mask&(1u<<i))||windows[i].active;}
 static int dock_x(int i){if(!dock_visible(i))return -1;int x=DOCK_X;unsigned pins=0;for(int j=0;j<MAX_WINDOWS;j++)if(pinned_mask&(1u<<j)){if(j==i)return x;x+=DOCK_STEP;pins++;}if(pins)x+=10;for(int j=0;j<MAX_WINDOWS;j++)if(windows[j].active&&!(pinned_mask&(1u<<j))){if(j==i)return x;x+=DOCK_STEP;}return -1;}
 static int dock_hit(int xx,int yy){for(int i=0;i<MAX_WINDOWS;i++){int x=dock_x(i);if(x>=0&&inside(xx,yy,x,DOCK_Y,DOCK_STEP-3,40))return i;}return -1;}
 static int menu_matches(int i){return st_menu_match(titles[i],menu_query)||st_menu_match(labels[i],menu_query);}
-static int menu_item(int row){if(*menu_query)for(unsigned j=0;j<store_count;j++)if(st_menu_match(store_entries[j].name,menu_query)){if(!row--)return MAX_WINDOWS+(int)j;}for(int i=0;i<MAX_WINDOWS;i++)if(menu_matches(i)){if(!row--)return i;}return -1;}
-static int launcher_pick(int xx,int yy){return menu_open&&inside(xx,yy,MENU_X+12,MENU_Y+47,MENU_W-24,MAX_WINDOWS*42)?menu_item((yy-MENU_Y-47)/42):-1;}
+static int menu_browser_matches(void){return st_menu_match("VibeWeb",menu_query)||st_menu_match("Browser",menu_query)||st_menu_match("Web",menu_query);}
+static int menu_item(int row){if(*menu_query)for(unsigned j=0;j<store_count;j++)if(st_menu_match(store_entries[j].name,menu_query)){if(!row--)return MAX_WINDOWS+(int)j;}for(int i=0;i<MAX_WINDOWS;i++)if(menu_matches(i)){if(!row--)return i;}if(menu_browser_matches()){if(!row--)return BROWSER_ENTRY;}return -1;}
+static int launcher_pick(int xx,int yy){return menu_open&&inside(xx,yy,MENU_X+12,MENU_Y+47,MENU_W-24,MENU_ROWS*42)?menu_item((yy-MENU_Y-47)/42):-1;}
 static int launcher_hit(int xx,int yy){int i=launcher_pick(xx,yy);return i>=MAX_WINDOWS?-1:i;}
-static void menu_launch(int i){if(i<0)return;if(i<MAX_WINDOWS){menu_toggle();open_window(i);return;}unsigned j=(unsigned)(i-MAX_WINDOWS);if(j>=store_count)return;char name[24],version[16];cpstr(name,sizeof(name),store_entries[j].name);cpstr(version,sizeof(version),store_entries[j].version);menu_toggle();open_window(STORE);cpstr(store_name,sizeof(store_name),name);cpstr(store_version,sizeof(store_version),version);store_launch("run");}
-static void draw_menu(void){if(!menu_open)return;shadow(MENU_X,MENU_Y,MENU_W,MENU_H);roundrect(MENU_X,MENU_Y,MENU_W,MENU_H,6,LINE,255);roundrect(MENU_X+1,MENU_Y+1,MENU_W-2,MENU_H-2,5,PAPER,255);int x=MENU_X+12,y=MENU_Y+12;text(x,y,"Applications",INK,0);roundrect(x+114,y-3,MENU_W-138,29,4,WHITE,255);clip_text(x+122,y+2,MENU_W-155,*menu_query?menu_query:"Search applications",*menu_query?INK:MUTED);rect(MENU_X+1,y+28,MENU_W-2,1,LINE);for(int row=0;row<MAX_WINDOWS;row++){int i=menu_item(row);if(i<0)break;int xx=MENU_X+12,yy=MENU_Y+47+row*42;if(inside(mx,my,xx,yy,MENU_W-24,39))roundrect(xx,yy,MENU_W-24,39,4,SELECT,255);icon(i<MAX_WINDOWS?i:STORE,xx+5,yy+5,29);text(xx+45,yy+10,i<MAX_WINDOWS?titles[i]:store_entries[i-MAX_WINDOWS].name,INK,0);if(i<MAX_WINDOWS&&(pinned_mask&(1u<<i))){line(xx+MENU_W-62,yy+9,xx+MENU_W-52,yy+19,BLUE);line(xx+MENU_W-57,yy+14,xx+MENU_W-65,yy+22,BLUE);}}rect(MENU_X+1,MENU_Y+MENU_H-64,MENU_W-2,1,LINE);button(x,MENU_Y+MENU_H-49,128,"Restart",0);button(x+138,MENU_Y+MENU_H-49,130,"Shut down",0);button(x+278,MENU_Y+MENU_H-49,138,"Exit session",0);}
+static void menu_launch(int i){if(i<0)return;if(i==BROWSER_ENTRY){menu_toggle();browser_launch();return;}if(i<MAX_WINDOWS){menu_toggle();open_window(i);return;}unsigned j=(unsigned)(i-MAX_WINDOWS);if(j>=store_count)return;char name[24],version[16];cpstr(name,sizeof(name),store_entries[j].name);cpstr(version,sizeof(version),store_entries[j].version);menu_toggle();open_window(STORE);cpstr(store_name,sizeof(store_name),name);cpstr(store_version,sizeof(store_version),version);store_launch("run");}
+static void draw_menu(void){if(!menu_open)return;shadow(MENU_X,MENU_Y,MENU_W,MENU_H);roundrect(MENU_X,MENU_Y,MENU_W,MENU_H,6,LINE,255);roundrect(MENU_X+1,MENU_Y+1,MENU_W-2,MENU_H-2,5,PAPER,255);int x=MENU_X+12,y=MENU_Y+12;text(x,y,"Applications",INK,0);roundrect(x+114,y-3,MENU_W-138,29,4,WHITE,255);clip_text(x+122,y+2,MENU_W-155,*menu_query?menu_query:"Search applications",*menu_query?INK:MUTED);rect(MENU_X+1,y+28,MENU_W-2,1,LINE);for(int row=0;row<MENU_ROWS;row++){int i=menu_item(row);if(i<0)break;int xx=MENU_X+12,yy=MENU_Y+47+row*42;if(inside(mx,my,xx,yy,MENU_W-24,39))roundrect(xx,yy,MENU_W-24,39,4,SELECT,255);if(i==BROWSER_ENTRY)browser_icon(xx+5,yy+5,29);else icon(i<MAX_WINDOWS?i:STORE,xx+5,yy+5,29);text(xx+45,yy+10,i==BROWSER_ENTRY?"VibeWeb":i<MAX_WINDOWS?titles[i]:store_entries[i-MAX_WINDOWS].name,INK,0);if(i<MAX_WINDOWS&&(pinned_mask&(1u<<i))){line(xx+MENU_W-62,yy+9,xx+MENU_W-52,yy+19,BLUE);line(xx+MENU_W-57,yy+14,xx+MENU_W-65,yy+22,BLUE);}}rect(MENU_X+1,MENU_Y+MENU_H-64,MENU_W-2,1,LINE);button(x,MENU_Y+MENU_H-49,128,"Restart",0);button(x+138,MENU_Y+MENU_H-49,130,"Shut down",0);button(x+278,MENU_Y+MENU_H-49,138,"Exit session",0);}
 static void draw_notices(void){if(!notices_open)return;int x=SCREEN_WIDTH-470,y=BOTTOM-330;shadow(x,y,452,320);roundrect(x,y,452,320,7,PAPER,255);text(x+14,y+12,"Notifications",INK,0);button(x+344,y+8,92,"Clear",0);for(unsigned i=0;i<notice_count;i++){unsigned k=(notice_next+7-i)%8;int py=y+45+(int)i*32;rect(x+10,py,432,1,LINE);clip_text(x+15,py+7,420,notice_log[k],INK);}}
 static void draw_dock(void){rect(0,BOTTOM,SCREEN_WIDTH,DOCK_HEIGHT,PAPER);rect(0,BOTTOM,SCREEN_WIDTH,1,LINE);roundrect(7,DOCK_Y,41,40,4,menu_open?SELECT:WHITE,255);line(18,DOCK_Y+11,29,DOCK_Y+20,BLUE);line(29,DOCK_Y+20,18,DOCK_Y+29,BLUE);line(24,DOCK_Y+11,35,DOCK_Y+20,BLUE);line(35,DOCK_Y+20,24,DOCK_Y+29,BLUE);int pins=0,running=0;for(int i=0;i<MAX_WINDOWS;i++){int x=dock_x(i);if(x<0)continue;if(pinned_mask&(1u<<i))pins++;else running++;int hot=inside(mx,my,x,DOCK_Y,DOCK_STEP-3,40);roundrect(x,DOCK_Y,DOCK_STEP-3,40,4,focused_window==i?SELECT:hot?LINE:PAPER,255);icon(i,x+6,DOCK_Y+4,30);if(windows[i].active)rect(x+7,DOCK_Y+36,29,3,focused_window==i?BLUE:MUTED);}if(pins&&running)rect(DOCK_X+pins*DOCK_STEP+3,DOCK_Y+6,1,28,LINE);int tx=TRAY_X;rect(tx-8,DOCK_Y+5,1,30,LINE);int nx=tx-55;roundrect(nx-5,DOCK_Y+3,40,34,4,notices_open?SELECT:PAPER,255);roundrect(nx+5,DOCK_Y+11,14,13,5,MUTED,255);rect(nx+2,DOCK_Y+24,20,2,MUTED);circle(nx+12,DOCK_Y+28,2,MUTED);if(notice_count)circle(nx+24,DOCK_Y+8,4,BLUE);roundrect(tx-4,DOCK_Y+3,34,34,4,tray_open==TRAY_NETWORK?SELECT:PAPER,255);if(wifi_ok&&wlan.state==VM_WIFI_CONNECTED){tray_signal(tx+2,DOCK_Y+12,wifi_signal_bars(wlan.rssi));}else{uint32_t c=wired_ok?INK:MUTED;rect(tx+2,DOCK_Y+10,23,2,c);rect(tx+2,DOCK_Y+10,2,15,c);rect(tx+23,DOCK_Y+10,2,15,c);rect(tx+2,DOCK_Y+23,23,2,c);rect(tx+12,DOCK_Y+25,3,5,c);rect(tx+7,DOCK_Y+29,13,2,c);if(wired_ok)circle(tx+24,DOCK_Y+28,3,C(0x46aa80));}roundrect(tx+35,DOCK_Y+3,45,34,4,tray_open==TRAY_SOUND?SELECT:PAPER,255);int sx=tx+43;tray_speaker(sx,DOCK_Y+11,muted||!volume,INK);text(tx+96,DOCK_Y+12,panel_clock,INK,0);}
 /* Geometric wallpaper: a handful of opaque spans per scanline, no texture RAM. */
@@ -607,6 +612,31 @@ static void draw_desktop(void){draw_background();for(int i=window_count-1;i>=0;i
 static int paint_damage(damage_t r){r=intersect(r,screen_rect());if(!nonempty(r))return 0;tile_x=r.x0;tile_stride=r.x1-r.x0;int tile_rows=(int)(ARR(pixels)/(unsigned)tile_stride);for(int y=r.y0;y<r.y1;y+=tile_rows){tile_y=y;clip=(damage_t){r.x0,y,r.x1,min_i(y+tile_rows,r.y1)};draw_desktop();struct vm_display_blit b={(uint32_t)r.x0,(uint32_t)y,(uint32_t)(r.x1-r.x0),(uint32_t)(clip.y1-y),(uint32_t)tile_stride*4,0,(uintptr_t)pixels};int ok=0;for(unsigned t=0;t<3000;t++){if(!vibe_display_blit(&b)){ok=1;break;}if(vibe_errno!=11)break;vibe_nanosleep(1000000);}if(!ok)return -1;blits++;painted_pixels+=(uint64_t)b.width*b.height;}return 0;}
 static int compose_damage(damage_t r){if(paint_damage(r))return -1;for(unsigned t=0;t<3000;t++){if(!vibe_display_present()){frames++;return 0;}if(vibe_errno!=11)break;vibe_nanosleep(1000000);}return -1;}
 static int present_waiting;
+static void browser_launch(void){
+    struct vm_stat st;
+    const char *page="/disk/start.html";
+    if(vibe_stat(page,&st)||(st.mode&0170000u)!=0100000u)page="https://example.com/";
+    for(unsigned t=0;t<3000&&present_waiting;t++){
+        if(!vibe_display_present()){frames++;present_waiting=0;break;}
+        if(vibe_errno!=11)break;
+        vibe_nanosleep(1000000);
+    }
+    if(vibe_display_close()){notify("Cannot release display for VibeWeb");return;}
+    char *argv[]={"/disk/vibeweb","--browse",(char*)page,"display",0};
+    char *env[]={"TERM=vt100","PATH=/bin:/sbin:/usr/bin:/disk:/disk/bin","HOME=/disk",0};
+    long child=vibe_spawn(argv[0],argv,env);
+    if(child>=0){
+        vibe_printf("[DESKTOP] VibeWeb app launched\n");
+        long brc=-11;
+        while((brc=desktop_native(VM_SYS_WAIT_NOHANG,(uint64_t)child,0,0))==-11)vibe_nanosleep(10000000);
+        vibe_printf("[DESKTOP] VibeWeb app closed status=%ld\n",brc);
+    }
+    struct vm_display_info d;int reopened=-1;
+    for(unsigned t=0;t<300;t++){reopened=vibe_display_open(&d);if(!reopened||vibe_errno!=11)break;vibe_nanosleep(10000000);}
+    present_waiting=0;damage=(damage_t){0};keys.shift=keys.ctrl=keys.alt=0;pressed=selecting=0;drag=resize=-1;
+    if(reopened){notify(child<0?"Cannot launch VibeWeb" : "Cannot reopen display");}
+    else{request_redraw();if(child<0)notify("Cannot launch VibeWeb");}
+}
 /* Keep the retained scanout immutable until its transfer+flush fence retires.
  * Input, file jobs, audio and timers continue while a frame is in flight. */
 static int render_service(void){if(!present_waiting){if(!nonempty(damage))return 0;damage_t r=damage;damage=(damage_t){0};if(paint_damage(r))return -1;present_waiting=1;}if(!vibe_display_present()){frames++;present_waiting=0;return 0;}return vibe_errno==11?0:-1;}
