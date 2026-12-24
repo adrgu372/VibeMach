@@ -1,8 +1,8 @@
 # VibeMach Raspberry Pi Zero 2 W — VibeWeb + VibeAgent
 
 Imagine completă de card SD (256 MiB: MBR + FAT32 firmware 64 MiB + EXT4 128 MiB + spațiu liber), construită din:
-- kernel VibeMach 0.5.9 (`0.16.7-browser-gc`) cu driverele Pi 0.4.8: SDHOST read/write, EXT4, framebuffer mailbox double-buffer 1920x1080, consolă HDMI, USB HID (tastatură/mouse), CYW43 cu firmware/NVRAM/CLM incluse în kernel, rețea/DHCP, RNG hardware, audio HDMI, V3D probe;
-- VibeWeb (`/disk/vibeweb`, 18.8 MB) — browserul nativ litehtml + LibJS + libcurl/OpenSSL;
+- - kernel VibeMach 0.6 (`0.16.7-browser-gc`) cu driverele Pi 0.4.8: SDHOST read/write, EXT4, framebuffer mailbox double-buffer nativ până la 1920x1080, present blit accelerat V3D TMU cu fallback CPU, consolă HDMI, USB HID (tastatură/mouse Report Protocol cu wheel și axe late), CYW43 cu firmware/NVRAM/CLM incluse în kernel, rețea/DHCP, RNG hardware, audio HDMI, restart/shutdown prin PM watchdog;
+- VibeWeb (`/disk/vibeweb`, ~18.9 MB) — browserul nativ litehtml + LibJS + libcurl/OpenSSL suprafață nativă până la 1920x1080, încărcare progresivă plain/gzip, click-uri și layout responsive;
 - VibeAgent 0.1.0 (`/disk/vibeagent`, pachet VPKG3 și copie instalată în `/disk/apps/vibeagent/0.1.0/main`);
 - utilitarul `/disk/chmod` pentru permisiunile fișierelor obișnuite create de utilizator pe EXT4;
 - VibeTerm interactiv în desktop: PTY real, stdin/stdout/stderr moștenite de copii, ANSI/VT100, scrollback, redimensionare, compatibil cu Dash, Nano și VibeAgent;
@@ -14,7 +14,7 @@ Imagine completă de card SD (256 MiB: MBR + FAT32 firmware 64 MiB + EXT4 128 Mi
 Fișier imagine:
 
 ```
-raspberry-pi/VibeMach-Raspberry-Pi-Zero-2-W-0.5.9-Browser-VibeAgent-Terminal-Notepad.img.xz
+raspberry-pi/VibeMach-Raspberry-Pi-Zero-2-W-0.6-Browser-VibeAgent-Terminal-Notepad.img.xz
 ```
 
 SHA-256 este în fișierul `.img.xz.sha256` alăturat.
@@ -25,13 +25,13 @@ Cu Raspberry Pi Imager: *Use custom* → fișierul `.img.xz` (sau decomprimat `.
 Sau pe Linux, atenție la dispozitivul cardului (`/dev/sdX`, NU o partiție):
 
 ```bash
-xz -dc raspberry-pi/VibeMach-Raspberry-Pi-Zero-2-W-0.5.9-Browser-VibeAgent-Terminal-Notepad.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+xz -dc raspberry-pi/VibeMach-Raspberry-Pi-Zero-2-W-0.6-Browser-VibeAgent-Terminal-Notepad.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
 ```
 
 Pentru GNOME Disks, decomprimă întâi:
 
 ```bash
-xz -dc raspberry-pi/VibeMach-Raspberry-Pi-Zero-2-W-0.5.9-Browser-VibeAgent-Terminal-Notepad.img.xz > pi.img
+xz -dc raspberry-pi/VibeMach-Raspberry-Pi-Zero-2-W-0.6-Browser-VibeAgent-Terminal-Notepad.img.xz > pi.img
 # apoi GNOME Disks → Restore Disk Image → pi.img
 ```
 
@@ -80,7 +80,7 @@ Când `wifi status` arată `associated`, DHCP pornește automat și `ip` afișea
 
 ## 4. VibeWeb pe Pi
 
-În desktop, meniul **Start** conține aplicația **VibeWeb**. Se deschide ca fereastră normală VibeDesktop, cu bară de titlu, minimize/maximize/close și redimensionare; browserul rulează într-un proces separat și desenează prin suprafață partajată, iar desktopul rămâne responsiv în timpul lansării. Pagina implicită este `/disk/start.html`; **Esc** sau butonul close închide fereastra.
+În desktop, meniul **Start** conține aplicația **VibeWeb**. Se deschide ca fereastră normală VibeDesktop, cu bară de titlu, minimize/maximize/close și redimensionare; browserul rulează într-un proces separat și desenează prin suprafață partajată, iar desktopul rămâne responsiv în timpul lansării. La maximize fereastra se redesenează nativ (fără scalare blurată), iar pagina se afișează progresiv în timpul descărcării (inclusiv gzip). Pagina implicită este `/disk/start.html`; butonul close din bara de titlu închide fereastra, iar **Esc** scoate focusul din bară sau oprește încărcarea.
 
 Test offline din consolă (fără rețea):
 
@@ -151,5 +151,5 @@ Dacă imaginea de bază lipsește sau este omisă, scriptul folosește partiția
 
 ## Note
 
-- Etapa actuală: accelerare grafică = framebuffer mailbox + page-flip/damage; V3D rulează proba offscreen (clear/triangle) și tile-ul de fundal, dar compositing-ul browserului rămâne CPU. Etapa V3D 2D pentru compositing urmează.
-- Probele fizice Wi-Fi (asociere + DHCP), V3D și audio HDMI se confirmă pe Raspberry Pi Zero 2 W; în QEMU ele raportează firesc indisponibil.
+- Etapa actuală: accelerare grafică = framebuffer mailbox + page-flip/damage + V3D TMU scale blit pentru prezentarea nativă; probele offscreen (clear/triangle/blit) rulează pe V3D, iar compositing-ul straturilor din pagină rămâne CPU. Starea/rezoluția/FPS se salvează în `/disk/.desktop.cfg` din Settings → Display.
+- Probele fizice Wi-Fi (asociere + DHCP), V3D/HDMI și audio se confirmă pe Raspberry Pi Zero 2 W; în QEMU ele raportează firesc indisponibil.

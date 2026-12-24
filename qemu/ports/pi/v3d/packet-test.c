@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "v3d_draw.h"
+#include "v3d_blit.h"
 
 static uint32_t word(const uint8_t *p) {
     return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
@@ -10,7 +11,7 @@ static uint32_t word(const uint8_t *p) {
 int main(void) {
     const uint32_t target = 0xc0100000, tiles = 0xc0200000, state = 0xc0300000;
     const uint32_t record = 0xc0400000, index = 0xc0500000, color = 0xff123456;
-    uint8_t bytes[V3D_BIN_MAX_BYTES + 1];
+    uint8_t bytes[V3D_BLIT_RCL_MAX_BYTES + 1];
 
     memset(bytes, 0xee, sizeof(bytes));
     assert(!v3d_build_clear_cl(bytes, 38, target, color));
@@ -59,6 +60,26 @@ int main(void) {
         }
         assert(offset == length && bytes[length] == 0xee);
     }
-    puts("[HOST] PASS VC4 clear, binning, and render packets, bounds and tile addresses");
+    uint32_t shader[V3D_BLIT_SHADER_WORDS];
+    size_t sw = v3d_build_blit_shader(shader, V3D_BLIT_SHADER_WORDS);
+    assert(sw == 2u * 37u);
+    assert(shader[0] == 0x15a67d80 && shader[1] == 0x10020027); /* mov a0, x */
+    assert(shader[12] == 12u && shader[13] == 0xe0025067u); /* load imm b1, 12 */
+    assert(v3d_build_blit_shader(shader, 2u * 36u) == 0);
+    memset(bytes, 0xee, sizeof(bytes));
+    size_t blit_bin = v3d_bin_blit(bytes, sizeof(bytes), tiles, 4096, state,
+                                   1920, 1080, record, record, index, 2);
+    assert(blit_bin == 39u + 19u * 2u);
+    assert(bytes[0] == 112 && bytes[13] == 30 && bytes[14] == 17);
+    assert(bytes[37] == 65 && word(bytes + 38) == record);
+    assert(bytes[37 + 19] == 65);
+    memset(bytes, 0xee, sizeof(bytes));
+    unsigned nt = 30u * 17u;
+    size_t blit_rcl = v3d_render_blit(bytes, sizeof(bytes), target, tiles, color, 1920, 1080);
+    assert(blit_rcl == 36u + 9u * nt);
+    assert(bytes[29] == 0x80 && bytes[30] == 0x07); /* width 1920 */
+    assert(bytes[31] == 0x38 && bytes[32] == 0x04); /* height 1080 */
+    assert(!v3d_render_blit(bytes, sizeof(bytes), target + 1, tiles, color, 1920, 1080));
+    puts("[HOST] PASS VC4 clear, binning, render, and TMU blit shader/packet bounds");
     return 0;
 }

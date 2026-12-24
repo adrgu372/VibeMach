@@ -196,6 +196,18 @@ typedef struct {
     uint8_t interval;
 } usb_hid_endpoint_t;
 
+/* Parsed HID mouse input layout. Bit offsets are relative to the report
+ * payload after an optional report ID byte. */
+typedef struct {
+    int valid;
+    int report_id;
+    int buttons_bit, buttons_count;
+    int x_bit, x_bits, x_signed;
+    int y_bit, y_bits, y_signed;
+    int wheel_bit, wheel_bits, wheel_signed;
+    int bits;
+} usb_mouse_layout_t;
+
 // USB device info
 typedef struct {
     int address;
@@ -212,6 +224,7 @@ typedef struct {
     usb_hid_endpoint_t keyboard;
     usb_hid_endpoint_t mouse;
     int mouse_boot_protocol; /* SET_PROTOCOL(BOOT) acknowledged */
+    usb_mouse_layout_t mouse_layout;
 } usb_device_t;
 
 #define MAX_USB_DEVICES 8
@@ -240,6 +253,7 @@ typedef struct {
     int mouse_ep;               // Interrupt endpoint
     int mouse_mps;              // Max packet size for interrupt EP
     int mouse_interval;         // Polling interval
+    usb_mouse_layout_t mouse_layout;
 
     // Address-0 routing during enumeration behind a hub
     // (needed for split transactions when enumerating FS/LS devices behind HS hubs)

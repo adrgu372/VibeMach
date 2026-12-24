@@ -12,14 +12,17 @@
 #include "abi/posix_calls.h"
 #include "abi/audio_calls.h"
 #include "abi/power_calls.h"
-#ifndef SCREEN_WIDTH
-#define SCREEN_WIDTH 1920
+#ifndef SCREEN_WIDTH_MAX
+#define SCREEN_WIDTH_MAX 1920
 #endif
-#ifndef SCREEN_HEIGHT
-#define SCREEN_HEIGHT 1080
+#ifndef SCREEN_HEIGHT_MAX
+#define SCREEN_HEIGHT_MAX 1080
 #endif
+static int screen_width=SCREEN_WIDTH_MAX,screen_height=SCREEN_HEIGHT_MAX;
+#define SCREEN_WIDTH screen_width
+#define SCREEN_HEIGHT screen_height
 #define TILE 8
-_Static_assert(SCREEN_WIDTH*TILE*4<=65536,"bounded blit");
+_Static_assert(SCREEN_WIDTH_MAX*TILE*4<=65536,"bounded blit");
 #define TITLE_BAR_HEIGHT 32
 #define DOCK_HEIGHT 48
 #define TOP 0
@@ -59,7 +62,7 @@ typedef struct {int active,x,y,w,h,minimized,maximized,restore_x,restore_y,resto
 static window_t windows[MAX_WINDOWS];
 static int window_order[MAX_WINDOWS],window_count,focused_window=-1;
 static damage_t damage,clip;
-static int mx=SCREEN_WIDTH/2,my=SCREEN_HEIGHT/2,drag=-1,resize=-1,dx,dy,pressed,selecting;
+static int mx,my,drag=-1,resize=-1,dx,dy,pressed,selecting;
 static int quit,closing_note,exit_pending,menu_open;
 static char panel_clock[16]="--:--";
 static struct note_keys keys;
@@ -75,10 +78,11 @@ static void tray_close(void);
 static void request_redraw(void);
 #include "compositor_core.h"
 static void request_redraw(void){add_damage(0,0,SCREEN_WIDTH,SCREEN_HEIGHT);}
+static int desktop_display_refresh(void);
 static void window_damage(int i){if(i>=0&&i<MAX_WINDOWS){window_t *w=&windows[i];add_damage(w->x-8,w->y-8,w->w+16,w->h+20);}}
 static void dock_damage(void){add_damage(0,BOTTOM,SCREEN_WIDTH,SCREEN_HEIGHT-BOTTOM);}
 static void notify(const char *s){vibe_snprintf(notice,sizeof(notice),"%s",s);if(!notice_count||strcmp(notice_log[(notice_next+7)%8],notice)){vibe_snprintf(notice_log[notice_next],sizeof(notice_log[0]),"%s",notice);notice_next=(notice_next+1)%8;if(notice_count<8)notice_count++;}dock_damage();if(notices_open)request_redraw();}
-static uint32_t pixels[SCREEN_WIDTH*TILE];
+static uint32_t pixels[SCREEN_WIDTH_MAX*TILE];
 static int tile_y,tile_x,tile_stride;
 static unsigned frames,blits;
 static uint64_t painted_pixels;
@@ -577,25 +581,37 @@ static void draw_window(int i){window_t *w=&windows[i];if(!w->active||w->minimiz
 #define DOCK_STEP 46
 #define MENU_X 8
 #define MENU_W 440
-#define MENU_H 544
-#define MENU_Y (BOTTOM-MENU_H-4)
 #include "tray_ui.h"
-static void menu_damage(void){add_damage(MENU_X-9,MENU_Y-9,MENU_W+18,MENU_H+20);}
+static int menu_row_h(void){return BOTTOM-4>=544?42:31;}
+static int menu_height(void){return menu_row_h()==42?544:419;}
+static int menu_y(void){int y=BOTTOM-menu_height()-4;return y<4?4:y;}
+#define MENU_Y (menu_y())
+#define MENU_H (menu_height())
+static void menu_damage(void){add_damage(MENU_X-9,menu_y()-9,MENU_W+18,menu_height()+20);}
 static int st_menu_match(const char *s,const char *q){for(;*s||!*q;s++){unsigned i=0;while(q[i]&&s[i]){char a=s[i],b=q[i];if(a>='A'&&a<='Z')a+=32;if(b>='A'&&b<='Z')b+=32;if(a!=b)break;i++;}if(!q[i])return 1;if(!*s)break;}return 0;}
 static char menu_query[32];
 static void menu_toggle(void){path_cancel();menu_damage();menu_open=!menu_open;if(menu_open){tray_close();menu_query[0]=0;store_refresh();if(notices_open){notices_open=0;request_redraw();}}dock_damage();}
 /* The taskbar shows only pinned or running applications, in two groups. */
 static int dock_visible(int i){return (pinned_mask&(1u<<i))||windows[i].active;}
-static int dock_x(int i){if(!dock_visible(i))return -1;int x=DOCK_X;unsigned pins=0;for(int j=0;j<MAX_WINDOWS;j++)if(pinned_mask&(1u<<j)){if(j==i)return x;x+=DOCK_STEP;pins++;}if(pins)x+=10;for(int j=0;j<MAX_WINDOWS;j++)if(windows[j].active&&!(pinned_mask&(1u<<j))){if(j==i)return x;x+=DOCK_STEP;}return -1;}
-static int dock_hit(int xx,int yy){for(int i=0;i<MAX_WINDOWS;i++){int x=dock_x(i);if(x>=0&&inside(xx,yy,x,DOCK_Y,DOCK_STEP-3,40))return i;}return -1;}
+static int dock_running(void){int n=0;for(int i=0;i<MAX_WINDOWS;i++)if(windows[i].active&&!(pinned_mask&(1u<<i)))n++;return n;}
+static int dock_stride(void){
+ int pins=0,running=0;for(int i=0;i<MAX_WINDOWS;i++)if(dock_visible(i)){if(pinned_mask&(1u<<i))pins++;else running++;}
+ int n=pins+running;if(n<=1)return DOCK_STEP;
+ int gap=pins&&running?10:0;
+ int avail=(TRAY_X-60)-DOCK_X-4-gap;
+ int step=avail/n;if(step>DOCK_STEP)step=DOCK_STEP;if(step<31)step=31;
+ return step;
+}
+static int dock_x(int i){if(!dock_visible(i))return -1;int step=dock_stride(),x=DOCK_X;unsigned pins=0;for(int j=0;j<MAX_WINDOWS;j++)if(pinned_mask&(1u<<j)){if(j==i)return x;x+=step;pins++;}if(pins)x+=10;for(int j=0;j<MAX_WINDOWS;j++)if(windows[j].active&&!(pinned_mask&(1u<<j))){if(j==i)return x;x+=step;}return -1;}
+static int dock_hit(int xx,int yy){int step=dock_stride();for(int i=0;i<MAX_WINDOWS;i++){int x=dock_x(i);if(x>=0&&inside(xx,yy,x,DOCK_Y,step-3,40))return i;}return -1;}
 static int menu_matches(int i){return st_menu_match(titles[i],menu_query)||st_menu_match(labels[i],menu_query);}
 static int menu_item(int row){if(*menu_query)for(unsigned j=0;j<store_count;j++)if(st_menu_match(store_entries[j].name,menu_query)){if(!row--)return MAX_WINDOWS+(int)j;}for(int i=0;i<MAX_WINDOWS;i++)if(menu_matches(i)){if(!row--)return i;}return -1;}
-static int launcher_pick(int xx,int yy){return menu_open&&inside(xx,yy,MENU_X+12,MENU_Y+47,MENU_W-24,MAX_WINDOWS*42)?menu_item((yy-MENU_Y-47)/42):-1;}
+static int launcher_pick(int xx,int yy){int rh=menu_row_h(),my0=menu_y();return menu_open&&inside(xx,yy,MENU_X+12,my0+47,MENU_W-24,MAX_WINDOWS*rh)?menu_item((yy-my0-47)/rh):-1;}
 static int launcher_hit(int xx,int yy){int i=launcher_pick(xx,yy);return i>=MAX_WINDOWS?-1:i;}
 static void menu_launch(int i){if(i<0)return;if(i<MAX_WINDOWS){menu_toggle();open_window(i);return;}unsigned j=(unsigned)(i-MAX_WINDOWS);if(j>=store_count)return;char name[24],version[16];cpstr(name,sizeof(name),store_entries[j].name);cpstr(version,sizeof(version),store_entries[j].version);menu_toggle();open_window(STORE);cpstr(store_name,sizeof(store_name),name);cpstr(store_version,sizeof(store_version),version);store_launch("run");}
-static void draw_menu(void){if(!menu_open)return;shadow(MENU_X,MENU_Y,MENU_W,MENU_H);roundrect(MENU_X,MENU_Y,MENU_W,MENU_H,6,LINE,255);roundrect(MENU_X+1,MENU_Y+1,MENU_W-2,MENU_H-2,5,PAPER,255);int x=MENU_X+12,y=MENU_Y+12;text(x,y,"Applications",INK,0);roundrect(x+114,y-3,MENU_W-138,29,4,WHITE,255);clip_text(x+122,y+2,MENU_W-155,*menu_query?menu_query:"Search applications",*menu_query?INK:MUTED);rect(MENU_X+1,y+28,MENU_W-2,1,LINE);for(int row=0;row<MAX_WINDOWS;row++){int i=menu_item(row);if(i<0)break;int xx=MENU_X+12,yy=MENU_Y+47+row*42;if(inside(mx,my,xx,yy,MENU_W-24,39))roundrect(xx,yy,MENU_W-24,39,4,SELECT,255);icon(i<MAX_WINDOWS?i:STORE,xx+5,yy+5,29);text(xx+45,yy+10,i<MAX_WINDOWS?titles[i]:store_entries[i-MAX_WINDOWS].name,INK,0);if(i<MAX_WINDOWS&&(pinned_mask&(1u<<i))){line(xx+MENU_W-62,yy+9,xx+MENU_W-52,yy+19,BLUE);line(xx+MENU_W-57,yy+14,xx+MENU_W-65,yy+22,BLUE);}}rect(MENU_X+1,MENU_Y+MENU_H-64,MENU_W-2,1,LINE);button(x,MENU_Y+MENU_H-49,128,"Restart",0);button(x+138,MENU_Y+MENU_H-49,130,"Shut down",0);button(x+278,MENU_Y+MENU_H-49,138,"Exit session",0);}
+static void draw_menu(void){if(!menu_open)return;int mh=menu_height(),my0=menu_y(),rh=menu_row_h();shadow(MENU_X,my0,MENU_W,mh);roundrect(MENU_X,my0,MENU_W,mh,6,LINE,255);roundrect(MENU_X+1,my0+1,MENU_W-2,mh-2,5,PAPER,255);int x=MENU_X+12,y=my0+12;text(x,y,"Applications",INK,0);roundrect(x+114,y-3,MENU_W-138,29,4,WHITE,255);clip_text(x+122,y+2,MENU_W-155,*menu_query?menu_query:"Search applications",*menu_query?INK:MUTED);rect(MENU_X+1,y+28,MENU_W-2,1,LINE);int ih=rh-3,isz=rh>=42?29:23;for(int row=0;row<MAX_WINDOWS;row++){int i=menu_item(row);if(i<0)break;int xx=MENU_X+12,yy=my0+47+row*rh;if(inside(mx,my,xx,yy,MENU_W-24,ih))roundrect(xx,yy,MENU_W-24,ih,4,SELECT,255);icon(i<MAX_WINDOWS?i:STORE,xx+5,yy+(ih-isz)/2,isz);text(xx+45,yy+(ih-UI_GH)/2,i<MAX_WINDOWS?titles[i]:store_entries[i-MAX_WINDOWS].name,INK,0);if(i<MAX_WINDOWS&&(pinned_mask&(1u<<i))){line(xx+MENU_W-62,yy+9,xx+MENU_W-52,yy+19,BLUE);line(xx+MENU_W-57,yy+14,xx+MENU_W-65,yy+22,BLUE);}}rect(MENU_X+1,my0+mh-64,MENU_W-2,1,LINE);button(x,my0+mh-49,128,"Restart",0);button(x+138,my0+mh-49,130,"Shut down",0);button(x+278,my0+mh-49,138,"Exit session",0);}
 static void draw_notices(void){if(!notices_open)return;int x=SCREEN_WIDTH-470,y=BOTTOM-330;shadow(x,y,452,320);roundrect(x,y,452,320,7,PAPER,255);text(x+14,y+12,"Notifications",INK,0);button(x+344,y+8,92,"Clear",0);for(unsigned i=0;i<notice_count;i++){unsigned k=(notice_next+7-i)%8;int py=y+45+(int)i*32;rect(x+10,py,432,1,LINE);clip_text(x+15,py+7,420,notice_log[k],INK);}}
-static void draw_dock(void){rect(0,BOTTOM,SCREEN_WIDTH,DOCK_HEIGHT,PAPER);rect(0,BOTTOM,SCREEN_WIDTH,1,LINE);roundrect(7,DOCK_Y,41,40,4,menu_open?SELECT:WHITE,255);line(18,DOCK_Y+11,29,DOCK_Y+20,BLUE);line(29,DOCK_Y+20,18,DOCK_Y+29,BLUE);line(24,DOCK_Y+11,35,DOCK_Y+20,BLUE);line(35,DOCK_Y+20,24,DOCK_Y+29,BLUE);int pins=0,running=0;for(int i=0;i<MAX_WINDOWS;i++){int x=dock_x(i);if(x<0)continue;if(pinned_mask&(1u<<i))pins++;else running++;int hot=inside(mx,my,x,DOCK_Y,DOCK_STEP-3,40);roundrect(x,DOCK_Y,DOCK_STEP-3,40,4,focused_window==i?SELECT:hot?LINE:PAPER,255);icon(i,x+6,DOCK_Y+4,30);if(windows[i].active)rect(x+7,DOCK_Y+36,29,3,focused_window==i?BLUE:MUTED);}if(pins&&running)rect(DOCK_X+pins*DOCK_STEP+3,DOCK_Y+6,1,28,LINE);int tx=TRAY_X;rect(tx-8,DOCK_Y+5,1,30,LINE);int nx=tx-55;roundrect(nx-5,DOCK_Y+3,40,34,4,notices_open?SELECT:PAPER,255);roundrect(nx+5,DOCK_Y+11,14,13,5,MUTED,255);rect(nx+2,DOCK_Y+24,20,2,MUTED);circle(nx+12,DOCK_Y+28,2,MUTED);if(notice_count)circle(nx+24,DOCK_Y+8,4,BLUE);roundrect(tx-4,DOCK_Y+3,34,34,4,tray_open==TRAY_NETWORK?SELECT:PAPER,255);if(wifi_ok&&wlan.state==VM_WIFI_CONNECTED){tray_signal(tx+2,DOCK_Y+12,wifi_signal_bars(wlan.rssi));}else{uint32_t c=wired_ok?INK:MUTED;rect(tx+2,DOCK_Y+10,23,2,c);rect(tx+2,DOCK_Y+10,2,15,c);rect(tx+23,DOCK_Y+10,2,15,c);rect(tx+2,DOCK_Y+23,23,2,c);rect(tx+12,DOCK_Y+25,3,5,c);rect(tx+7,DOCK_Y+29,13,2,c);if(wired_ok)circle(tx+24,DOCK_Y+28,3,C(0x46aa80));}roundrect(tx+35,DOCK_Y+3,45,34,4,tray_open==TRAY_SOUND?SELECT:PAPER,255);int sx=tx+43;tray_speaker(sx,DOCK_Y+11,muted||!volume,INK);text(tx+96,DOCK_Y+12,panel_clock,INK,0);}
+static void draw_dock(void){rect(0,BOTTOM,SCREEN_WIDTH,DOCK_HEIGHT,PAPER);rect(0,BOTTOM,SCREEN_WIDTH,1,LINE);roundrect(7,DOCK_Y,41,40,4,menu_open?SELECT:WHITE,255);line(18,DOCK_Y+11,29,DOCK_Y+20,BLUE);line(29,DOCK_Y+20,18,DOCK_Y+29,BLUE);line(24,DOCK_Y+11,35,DOCK_Y+20,BLUE);line(35,DOCK_Y+20,24,DOCK_Y+29,BLUE);int step=dock_stride(),pins=0,running=0;int isz=step>=44?30:26,barw=step>=44?29:23;for(int i=0;i<MAX_WINDOWS;i++){int x=dock_x(i);if(x<0)continue;if(pinned_mask&(1u<<i))pins++;else running++;int hot=inside(mx,my,x,DOCK_Y,step-3,40);roundrect(x,DOCK_Y,step-3,40,4,focused_window==i?SELECT:hot?LINE:PAPER,255);icon(i,x+(step-3-isz)/2,DOCK_Y+(40-isz)/2,isz);if(windows[i].active)rect(x+(step-3-barw)/2,DOCK_Y+36,barw,3,focused_window==i?BLUE:MUTED);}if(pins&&running)rect(DOCK_X+pins*step+3,DOCK_Y+6,1,28,LINE);int tx=TRAY_X;rect(tx-8,DOCK_Y+5,1,30,LINE);int nx=tx-55;roundrect(nx-5,DOCK_Y+3,40,34,4,notices_open?SELECT:PAPER,255);roundrect(nx+5,DOCK_Y+11,14,13,5,MUTED,255);rect(nx+2,DOCK_Y+24,20,2,MUTED);circle(nx+12,DOCK_Y+28,2,MUTED);if(notice_count)circle(nx+24,DOCK_Y+8,4,BLUE);roundrect(tx-4,DOCK_Y+3,34,34,4,tray_open==TRAY_NETWORK?SELECT:PAPER,255);if(wifi_ok&&wlan.state==VM_WIFI_CONNECTED){tray_signal(tx+2,DOCK_Y+12,wifi_signal_bars(wlan.rssi));}else{uint32_t c=wired_ok?INK:MUTED;rect(tx+2,DOCK_Y+10,23,2,c);rect(tx+2,DOCK_Y+10,2,15,c);rect(tx+23,DOCK_Y+10,2,15,c);rect(tx+2,DOCK_Y+23,23,2,c);rect(tx+12,DOCK_Y+25,3,5,c);rect(tx+7,DOCK_Y+29,13,2,c);if(wired_ok)circle(tx+24,DOCK_Y+28,3,C(0x46aa80));}roundrect(tx+35,DOCK_Y+3,45,34,4,tray_open==TRAY_SOUND?SELECT:PAPER,255);int sx=tx+43;tray_speaker(sx,DOCK_Y+11,muted||!volume,INK);text(tx+96,DOCK_Y+12,panel_clock,INK,0);}
 /* Geometric wallpaper: a handful of opaque spans per scanline, no texture RAM. */
 static void draw_background(void){if(wallpaper==2){uint32_t color=C(0x26394d);
 #ifdef VM_PI_DESKTOP
@@ -612,16 +628,87 @@ static int compose_damage(damage_t r){if(paint_damage(r))return -1;for(unsigned 
 static int present_waiting;
 /* Keep the retained scanout immutable until its transfer+flush fence retires.
  * Input, file jobs, audio and timers continue while a frame is in flight. */
-static int render_service(void){if(!present_waiting){if(!nonempty(damage))return 0;damage_t r=damage;damage=(damage_t){0};if(paint_damage(r))return -1;present_waiting=1;}if(!vibe_display_present()){frames++;present_waiting=0;return 0;}return vibe_errno==11?0:-1;}
+static int render_service(void){
+    if(!present_waiting){
+        if(!nonempty(damage))return 0;
+        if(display_soft_paced()){
+            struct vm_time nowt;
+            if(!vibe_clock_get(VM_CLOCK_MONOTONIC,&nowt)){
+                uint64_t now=nowt.seconds*1000000000ull+nowt.nanoseconds;
+                if(display_next_frame_ns&&now<display_next_frame_ns)return 0;
+            }
+        }
+        damage_t r=damage;damage=(damage_t){0};if(paint_damage(r))return -1;present_waiting=1;
+    }
+    if(!vibe_display_present()){
+        frames++;present_waiting=0;
+        if(display_soft_paced()){
+            struct vm_time nowt;
+            if(!vibe_clock_get(VM_CLOCK_MONOTONIC,&nowt)){
+                uint64_t now=nowt.seconds*1000000000ull+nowt.nanoseconds;
+                display_next_frame_ns=now+1000000000ull/display_fps_values[display_fps_index];
+            }
+        }
+        return 0;
+    }
+    return vibe_errno==11?0:-1;
+}
 static void choose_focus(void){focused_window=-1;for(int j=0;j<window_count;j++)if(windows[window_order[j]].active&&!windows[window_order[j]].minimized){focused_window=window_order[j];break;}}
-static void open_window(int i){if(i!=FILES)path_cancel();window_t *w=&windows[i];if(!w->active){w->active=1;w->minimized=0;window_order[window_count++]=i;if(i==FILES){files_refresh();files_layout();}}w->minimized=0;bring_to_front(i);if(i==TERM)term_start();if(i==CALC)calc_start();if(i==STORE)store_refresh();if(i==MONITOR)monitor_refresh();if(i==SETTINGS)audio_available=desktop_native(VM_SYS_AUDIO_STATUS,0,0,0);if(i==NETWORK)wifi_status_refresh();if(i==BROWSER)browser_request_start();window_damage(i);dock_damage();}
+static void window_default(int i,window_t *w){
+    int active=w->active,minimized=w->minimized;
+    *w=(window_t){0};
+    w->active=active;w->minimized=minimized;
+    switch(i){
+    case NOTES:w->x=60;w->y=100;w->w=780;w->h=590;break;
+    case FILES:w->x=850;w->y=88;w->w=990;w->h=650;break;
+    case TERM:w->x=170;w->y=370;w->w=900;w->h=560;break;
+    case MONITOR:w->x=1310;w->y=460;w->w=540;w->h=440;break;
+    case NETWORK:w->x=1100;w->y=120;w->w=620;w->h=550;break;
+    case SETTINGS:w->x=620;w->y=300;w->w=780;w->h=515;break;
+    case CALC:w->x=940;w->y=220;w->w=408;w->h=310;break;
+    case STORE:w->x=660;w->y=180;w->w=690;w->h=610;break;
+    case PLAYER:w->x=460;w->y=180;w->w=820;w->h=560;break;
+    case BROWSER:w->x=300;w->y=120;w->w=1282;w->h=755;break;
+    }
+}
+static void fit_all_windows(int reset){
+    int work= BOTTOM;
+    int compact= SCREEN_WIDTH<1280||work<700;
+    for(int i=0;i<MAX_WINDOWS;i++){
+        window_t *w=&windows[i];
+        int was_max=w->maximized;
+        if(reset){
+            int active=w->active,minimized=w->minimized;
+            window_default(i,w);
+            w->active=active;w->minimized=minimized;
+            w->maximized=was_max;
+        }
+        if(!w->w||!w->h)continue;
+        if(i==BROWSER){if(reset)w->maximized=0;browser_fit_window();continue;}
+        int maxw=max_i(160,SCREEN_WIDTH-16),maxh=max_i(120,work-12);
+        if(w->w>maxw)w->w=maxw;
+        if(w->h>maxh)w->h=maxh;
+        if(reset&&w->maximized){w->x=6;w->y=TOP+6;w->w=max_i(1,SCREEN_WIDTH-12);w->h=max_i(1,work-TOP-12);}
+        else if(reset){
+            if(compact){w->x=max_i(0,(SCREEN_WIDTH-w->w)/2);w->y=max_i(2,(work-w->h)/2);}
+            else{w->x=clamp(w->x,4,max_i(4,SCREEN_WIDTH-w->w-4));w->y=clamp(w->y,4,max_i(4,work-w->h-4));}
+        }else{
+            w->x=clamp(w->x,3,max_i(3,SCREEN_WIDTH-w->w-3));
+            w->y=clamp(w->y,TOP+2,max_i(TOP+2,work-w->h-1));
+        }
+    }
+    if(windows[FILES].w)files_layout();
+    if(windows[NOTES].w)note_dims();
+    browser_fit_window();
+}
+static void open_window(int i){if(i!=FILES)path_cancel();window_t *w=&windows[i];if(!w->active){w->active=1;w->minimized=0;window_order[window_count++]=i;if(i==FILES){files_refresh();files_layout();}}w->minimized=0;bring_to_front(i);if(i==TERM)term_start();if(i==CALC)calc_start();if(i==STORE)store_refresh();if(i==MONITOR)monitor_refresh();if(i==SETTINGS)audio_available=desktop_native(VM_SYS_AUDIO_STATUS,0,0,0);if(i==NETWORK)wifi_status_refresh();if(i==BROWSER){browser_fit_window();browser_request_start();}window_damage(i);dock_damage();}
 static void close_window(int i){window_t *w=&windows[i];if(i==CALC)calc_close();if(i==BROWSER)browser_stop();if(i==PLAYER)video_close();if(i==FILES)path_cancel();if(i==NETWORK){wifi_wipe();if(probe_handle>=0)probe_finish("Link test cancelled");}if(i==NOTES&&studio_child>=0){note_msg("Wait for build or run to finish.");return;}if(i==NOTES&&doc.modified&&!closing_note){closing_note=1;note_msg("Unsaved: save, or close again to discard.");return;}if(i==NOTES&&doc.modified){doc.modified=0;if(note_load(note_path)){note_free_data(&doc);note_init(&doc);note_safe=0;}}window_damage(i);for(int j=0;j<window_count;j++)if(window_order[j]==i){for(;j+1<window_count;j++)window_order[j]=window_order[j+1];window_count--;break;}w->active=w->minimized=0;if(focused_window==i)choose_focus();drag=resize=-1;selecting=0;dock_damage();request_redraw();}
 static void minimize(int i){if(i==FILES)path_cancel();windows[i].minimized=1;if(focused_window==i)choose_focus();request_redraw();}
 static void maximize(int i){window_t *w=&windows[i];window_damage(i);if(!w->maximized){w->restore_x=w->x;w->restore_y=w->y;w->restore_w=w->w;w->restore_h=w->h;w->x=6;w->y=TOP+6;w->w=SCREEN_WIDTH-12;w->h=BOTTOM-TOP-12;w->maximized=1;}else{w->x=w->restore_x;w->y=w->restore_y;w->w=w->restore_w;w->h=w->restore_h;w->maximized=0;}if(i==NOTES)note_dims();if(i==FILES)files_layout();window_damage(i);}
 static void request_exit(void){if(studio_child>=0){notify("Wait for VibeStudio before exit");return;}if(store_child>=0){notify("Wait for VibeStore before exit");return;}if(file_job.active){notify("Finish or cancel transfer before exit");return;}wifi_wipe();if(probe_handle>=0)probe_finish("Link test cancelled");term_poll();if(doc.modified){open_window(NOTES);note_msg("Save or close unsaved document before exit.");return;}audio_stop();if(term_child>=0&&term_fd!=~0u){term_send_raw("exit\r",5);exit_pending=1;notify("Closing native shell...");return;}quit=1;}
 static void gui_power(unsigned mode){if(doc.modified||file_job.active||store_child>=0||studio_child>=0){notify("Save notes and finish/cancel transfers before power off");return;}audio_stop();long rc=desktop_native(VM_SYS_POWER,mode,VM_POWER_CONFIRM,0);char m[80];vibe_snprintf(m,sizeof(m),"Power control refused (%ld)",rc);notify(m);}
-static void mouse_down(void){if(dialog){dialog_click();return;}if(context_click())return;if(tray_click())return;if(inside(mx,my,TRAY_X-60,DOCK_Y,40,40)){notices_open=!notices_open;if(menu_open)menu_toggle();request_redraw();return;}if(notices_open){int x=SCREEN_WIDTH-470,y=BOTTOM-330;if(inside(mx,my,x+344,y+8,92,24)){notice_count=0;request_redraw();return;}if(inside(mx,my,x,y,452,320))return;notices_open=0;request_redraw();}if(inside(mx,my,7,DOCK_Y,41,40)){menu_toggle();return;}if(menu_open){int hit=launcher_pick(mx,my);int restart=inside(mx,my,MENU_X+12,MENU_Y+MENU_H-49,128,24),off=inside(mx,my,MENU_X+150,MENU_Y+MENU_H-49,130,24),exit_hit=inside(mx,my,MENU_X+290,MENU_Y+MENU_H-49,138,24);if(hit>=0){menu_launch(hit);return;}if(restart||off){menu_toggle();power_mode=restart?VM_POWER_REBOOT:VM_POWER_OFF;dialog=D_POWER;request_redraw();return;}if(exit_hit){menu_toggle();request_exit();return;}if(inside(mx,my,MENU_X,MENU_Y,MENU_W,MENU_H))return;menu_toggle();}int j=dock_hit(mx,my);if(j>=0){if(windows[j].active&&!windows[j].minimized&&focused_window==j)minimize(j);else open_window(j);return;}if(my>=BOTTOM)return;int i=window_at_point(mx,my);if(i<0){path_cancel();return;}if(i!=FILES)path_cancel();bring_to_front(i);window_t *w=&windows[i];int x=mx-w->x,y=my-w->y;if(y<TITLE_BAR_HEIGHT){if(x>=w->w-30){close_window(i);return;}if(x>=w->w-56){maximize(i);return;}if(x>=w->w-82){minimize(i);return;}if(!w->maximized){drag=i;dx=x;dy=y;}return;}if(!w->maximized&&x>=w->w-13&&y>=w->h-13){resize=i;dx=w->w-x;dy=w->h-y;return;}if(i==NETWORK){network_click(w,mx,my);return;}if(i==SETTINGS){settings_click(w);return;}if(i==CALC){calc_click(w);return;}if(i==STORE){store_click(w);return;}if(i==PLAYER){player_click(w);return;}if(i==BROWSER){browser_mouse_down(w);return;}if(i==NOTES){int base=TITLE_BAR_HEIGHT+1;if(y>=base+6&&y<base+30&&x>=10&&x<82){note_save();return;}if(y>=base+6&&y<base+30){if(x>=91&&x<167){studio_new();return;}if(x>=173&&x<249){studio_build();return;}if(x>=255&&x<331){studio_run();return;}if(x>=337&&x<455){studio_build_mode(1);return;}if(w->w>=570&&x>=462&&x<562){studio_project();return;}}if(y>=base+56&&my<w->y+w->h-25){unsigned row=doc.top+(unsigned)max_i(0,(y-base-56)/17),col=doc.left+(unsigned)max_i(0,(x-45)/8);note_move(&doc,note_at(&doc,row,col),keys.shift!=0);selecting=1;window_damage(i);}}else if(i==FILES){modern_files_click(w);}}
-static void mouse_move(int xx,int yy){int ox=mx,oy=my;mx=clamp(xx,0,SCREEN_WIDTH-1);my=clamp(yy,0,SCREEN_HEIGHT-1);if(ox==mx&&oy==my)return;if(tray_open&&(tray_inside(ox,oy)||tray_inside(mx,my)))tray_damage();if(pressed&&tray_volume_drag){tray_drag_volume();add_damage(ox,oy,16,16);add_damage(mx,my,16,16);return;}file_drag_move();if(ctx_count)ctx_damage();add_damage(ox,oy,16,16);add_damage(mx,my,16,16);if(oy>=BOTTOM||my>=BOTTOM)dock_damage();window_t *fw=&windows[FILES];if(fw->active&&!fw->minimized&&(inside(ox,oy,fw->x+1,fw->y+TITLE_BAR_HEIGHT+1,fw->w-2,FILE_TOOL_H)||inside(mx,my,fw->x+1,fw->y+TITLE_BAR_HEIGHT+1,fw->w-2,FILE_TOOL_H)))add_damage(fw->x+1,fw->y+TITLE_BAR_HEIGHT+1,fw->w-2,FILE_TOOL_H);if(menu_open&&(inside(ox,oy,MENU_X,MENU_Y,MENU_W,MENU_H)||inside(mx,my,MENU_X,MENU_Y,MENU_W,MENU_H)))menu_damage();if(pressed&&drag>=0){window_t *w=&windows[drag];window_damage(drag);w->x=clamp(mx-dx,3,SCREEN_WIDTH-w->w-3);w->y=clamp(my-dy,TOP+2,BOTTOM-w->h);window_damage(drag);}else if(pressed&&resize>=0){window_t *w=&windows[resize];window_damage(resize);w->w=clamp(mx-w->x+dx,resize==NETWORK?460:resize==FILES?700:resize==SETTINGS?630:resize==PLAYER?390:MINW,SCREEN_WIDTH-w->x-3);w->h=clamp(my-w->y+dy,resize==NETWORK?490:resize==FILES?390:resize==SETTINGS?460:resize==PLAYER?260:MINH,BOTTOM-w->y);if(resize==NOTES)note_dims();if(resize==FILES)files_layout();window_damage(resize);}else if(pressed&&selecting){window_t *w=&windows[NOTES];unsigned row=doc.top+(unsigned)max_i(0,(my-w->y-TITLE_BAR_HEIGHT-57)/17),col=doc.left+(unsigned)max_i(0,(mx-w->x-45)/8);note_move(&doc,note_at(&doc,row,col),1);window_damage(NOTES);}browser_hover(mx,my);}
+static void mouse_down(void){if(dialog){dialog_click();return;}if(context_click())return;if(tray_click())return;if(inside(mx,my,TRAY_X-60,DOCK_Y,40,40)){notices_open=!notices_open;if(menu_open)menu_toggle();request_redraw();return;}if(notices_open){int x=SCREEN_WIDTH-470,y=BOTTOM-330;if(inside(mx,my,x+344,y+8,92,24)){notice_count=0;request_redraw();return;}if(inside(mx,my,x,y,452,320))return;notices_open=0;request_redraw();}if(inside(mx,my,7,DOCK_Y,41,40)){menu_toggle();return;}if(menu_open){int my0=menu_y(),mh=menu_height();int hit=launcher_pick(mx,my);int restart=inside(mx,my,MENU_X+12,my0+mh-49,128,24),off=inside(mx,my,MENU_X+150,my0+mh-49,130,24),exit_hit=inside(mx,my,MENU_X+290,my0+mh-49,138,24);if(hit>=0){menu_launch(hit);return;}if(restart||off){menu_toggle();power_mode=restart?VM_POWER_REBOOT:VM_POWER_OFF;dialog=D_POWER;request_redraw();return;}if(exit_hit){menu_toggle();request_exit();return;}if(inside(mx,my,MENU_X,my0,MENU_W,mh))return;menu_toggle();}int j=dock_hit(mx,my);if(j>=0){if(windows[j].active&&!windows[j].minimized&&focused_window==j)minimize(j);else open_window(j);return;}if(my>=BOTTOM)return;int i=window_at_point(mx,my);if(i<0){path_cancel();return;}if(i!=FILES)path_cancel();bring_to_front(i);window_t *w=&windows[i];int x=mx-w->x,y=my-w->y;if(y<TITLE_BAR_HEIGHT){if(x>=w->w-30){close_window(i);return;}if(x>=w->w-56){maximize(i);return;}if(x>=w->w-82){minimize(i);return;}if(!w->maximized){drag=i;dx=x;dy=y;}return;}if(!w->maximized&&x>=w->w-13&&y>=w->h-13){resize=i;dx=w->w-x;dy=w->h-y;return;}if(i==NETWORK){network_click(w,mx,my);return;}if(i==SETTINGS){settings_click(w);return;}if(i==CALC){calc_click(w);return;}if(i==STORE){store_click(w);return;}if(i==PLAYER){player_click(w);return;}if(i==BROWSER){browser_mouse_down(w);return;}if(i==NOTES){int base=TITLE_BAR_HEIGHT+1;if(y>=base+6&&y<base+30&&x>=9&&x<81){note_save();return;}if(y>=base+6&&y<base+30){if(x>=90&&x<166){studio_new();return;}if(x>=172&&x<248){studio_build();return;}if(x>=254&&x<330){studio_run();return;}if(x>=336&&x<454){studio_build_mode(1);return;}if(w->w>=570&&x>=461&&x<561){studio_project();return;}}if(y>=base+56&&my<w->y+w->h-25){unsigned row=doc.top+(unsigned)max_i(0,(y-base-56)/17),col=doc.left+(unsigned)max_i(0,(x-45)/8);note_move(&doc,note_at(&doc,row,col),keys.shift!=0);selecting=1;window_damage(i);}}else if(i==FILES){modern_files_click(w);}}
+static void mouse_move(int xx,int yy){int ox=mx,oy=my;mx=clamp(xx,0,SCREEN_WIDTH-1);my=clamp(yy,0,SCREEN_HEIGHT-1);if(ox==mx&&oy==my)return;if(tray_open&&(tray_inside(ox,oy)||tray_inside(mx,my)))tray_damage();if(pressed&&tray_volume_drag){tray_drag_volume();add_damage(ox,oy,16,16);add_damage(mx,my,16,16);return;}file_drag_move();if(ctx_count)ctx_damage();add_damage(ox,oy,16,16);add_damage(mx,my,16,16);if(oy>=BOTTOM||my>=BOTTOM)dock_damage();window_t *fw=&windows[FILES];if(fw->active&&!fw->minimized&&(inside(ox,oy,fw->x+1,fw->y+TITLE_BAR_HEIGHT+1,fw->w-2,FILE_TOOL_H)||inside(mx,my,fw->x+1,fw->y+TITLE_BAR_HEIGHT+1,fw->w-2,FILE_TOOL_H)))add_damage(fw->x+1,fw->y+TITLE_BAR_HEIGHT+1,fw->w-2,FILE_TOOL_H);if(menu_open&&(inside(ox,oy,MENU_X,menu_y(),MENU_W,menu_height())||inside(mx,my,MENU_X,menu_y(),MENU_W,menu_height())))menu_damage();if(pressed&&drag>=0){window_t *w=&windows[drag];window_damage(drag);w->x=clamp(mx-dx,3,SCREEN_WIDTH-w->w-3);w->y=clamp(my-dy,TOP+2,BOTTOM-w->h);window_damage(drag);}else if(pressed&&resize>=0){window_t *w=&windows[resize];window_damage(resize);int maxw=max_i(1,SCREEN_WIDTH-w->x-3),maxh=max_i(1,BOTTOM-w->y);int minw=resize==NETWORK?460:resize==FILES?700:resize==SETTINGS?630:resize==PLAYER?390:MINW;int minh=resize==NETWORK?490:resize==FILES?390:resize==SETTINGS?460:resize==PLAYER?260:MINH;if(minw>maxw)minw=maxw;if(minh>maxh)minh=maxh;if(minw<1)minw=1;if(minh<1)minh=1;w->w=clamp(mx-w->x+dx,minw,maxw);w->h=clamp(my-w->y+dy,minh,maxh);if(resize==NOTES)note_dims();if(resize==FILES)files_layout();else if(resize==BROWSER)browser_fit_window();window_damage(resize);}else if(pressed&&selecting){window_t *w=&windows[NOTES];unsigned row=doc.top+(unsigned)max_i(0,(my-w->y-TITLE_BAR_HEIGHT-57)/17),col=doc.left+(unsigned)max_i(0,(mx-w->x-45)/8);note_move(&doc,note_at(&doc,row,col),1);window_damage(NOTES);}browser_hover(mx,my);}
 static void handle_key(unsigned code,int value){unsigned *flag=0,bit=0;switch(code){case 42:flag=&keys.shift;bit=1;break;case 54:flag=&keys.shift;bit=2;break;case 29:flag=&keys.ctrl;bit=1;break;case 97:flag=&keys.ctrl;bit=2;break;case 56:flag=&keys.alt;bit=1;break;case 100:flag=&keys.alt;bit=2;break;default:break;}if(flag){if(value)*flag|=bit;else *flag&=~bit;if(focused_window==BROWSER&&windows[BROWSER].active&&!windows[BROWSER].minimized&&!dialog&&!menu_open&&!ctx_count&&!tray_open)browser_key(code,value);return;}
 #ifdef VM_PI_DESKTOP
     if (value == 1 && keys.ctrl && keys.alt && code == 59) {
@@ -632,7 +719,27 @@ static void handle_key(unsigned code,int value){unsigned *flag=0,bit=0;switch(co
     if(code==58){if(value==1)keys.caps^=1;if(focused_window==BROWSER&&windows[BROWSER].active&&!windows[BROWSER].minimized&&!dialog&&!menu_open&&!ctx_count&&!tray_open)browser_key(code,value);return;}if(value!=1&&value!=2)return;if(dialog){dialog_key(code);return;}if(ctx_count){if(code==1)ctx_close();return;}if(tray_open){if(code==1)tray_close();else if((code==125||code==126)&&value==1){tray_close();menu_toggle();}else if(tray_open==TRAY_SOUND&&!keys.ctrl&&!keys.alt){if(code==103||code==108)tray_set_volume(volume+(code==103?5:-5));else if(code==57&&tray_has_media()){player_toggle();tray_damage();}}return;}if(focused_window==FILES&&path_editing&&!menu_open){path_key(code);return;}if(code==1&&value==1){if(menu_open)menu_toggle();else if(notices_open){notices_open=0;request_redraw();}else if(!(focused_window==BROWSER&&windows[BROWSER].active&&!windows[BROWSER].minimized))return;}if((code==125||code==126)&&value==1){menu_toggle();return;}if(menu_open){if(code==28||code==96){int i=menu_item(0);if(i>=0)menu_launch(i);return;}unsigned n=(unsigned)strlen(menu_query);if(code==14&&n)menu_query[n-1]=0;else if(!keys.ctrl&&!keys.alt&&n+1<sizeof(menu_query)){char c=note_ascii(code,keys.shift,keys.caps);if(c>=32&&c<=126){menu_query[n]=c;menu_query[n+1]=0;}}menu_damage();return;}if(keys.alt&&code==15&&value==1){for(int i=0;i<MAX_WINDOWS;i++){int j=(focused_window+1+i)%MAX_WINDOWS;if(windows[j].active&&!windows[j].minimized){bring_to_front(j);break;}}return;}if(code>=59&&code<=64&&keys.ctrl&&value==1){open_window((int)code-59);return;}if(focused_window==BROWSER&&windows[BROWSER].active&&!windows[BROWSER].minimized){browser_key(code,value);return;}if(focused_window==NETWORK){network_key(code);return;}if(focused_window==STORE){store_key(code);return;}if(focused_window==PLAYER){player_key(code);return;}if(focused_window==CALC){if(code==28||code==96)calc_send('=');else if(code==14)calc_send('C');else{char c=note_ascii(code,keys.shift,keys.caps);if(c&&strchr("0123456789+-*/=cC",c))calc_send((unsigned)c);}return;}if(focused_window==NOTES){int a=(studio_makefile()&&value&&code==15&&!keys.ctrl)?note_insert(&doc,"\t",1):note_key(&doc,&keys,code,value);if(a==NOTE_SAVE)note_save();else if(a==NOTE_QUIT)close_window(NOTES);else if(a==NOTE_DRAW){closing_note=0;if(doc.modified)note_msg("Modified - Ctrl+S saves.");window_damage(NOTES);}else if(a==NOTE_FULL)note_msg("Document limit reached (4 MiB).");}else if(focused_window==FILES){modern_files_key(code);}else if(focused_window==TERM){term_key(code,value);}}
 static void handle_input(const struct vm_input_event *e){if(exit_pending)return;if(e->type==VM_EV_REL){if(e->code==0)mouse_move(mx+clamp(e->value,-SCREEN_WIDTH,SCREEN_WIDTH),my);else if(e->code==1)mouse_move(mx,my+clamp(e->value,-SCREEN_HEIGHT,SCREEN_HEIGHT));else if(e->code==8&&focused_window==BROWSER&&windows[BROWSER].active&&!windows[BROWSER].minimized&&!dialog&&!ctx_count&&!menu_open&&browser_client(mx,my,&windows[BROWSER]))browser_scroll(e->value);else if(e->code==8&&tray_scroll(e->value)){}else if(e->code==8&&focused_window==NETWORK&&wifi_ok){if(e->value>0&&wifi_top)wifi_top--;if(e->value<0&&wifi_top+4<scan.count)wifi_top++;window_damage(NETWORK);}else if(e->code==8&&focused_window==FILES){if(!dialog&&!ctx_count&&files_wheel_target())files_scroll(e->value);}else if(e->code==8&&focused_window==TERM){term_scroll(e->value>0?3*e->value:-3*-e->value);}}else if(e->type==VM_EV_KEY){if(e->code==272){if(e->value==1&&!pressed){pressed=1;mouse_down();}else if(e->value==0){browser_mouse_up();file_drag_end();tray_volume_drag=0;pressed=0;drag=resize=-1;selecting=0;}}else if(e->code==273){if(e->value==1&&!pressed){int hit=tray_icon_hit(mx,my);if(hit)tray_toggle(hit);else if(tray_inside(mx,my)){}else{tray_close();ctx_show();}}}else if(e->code<256)handle_key(e->code,e->value);}}
 static void refresh_clock(void){struct vm_time t={0};if(!vibe_clock_get(VM_CLOCK_REALTIME,&t)){char s[16];unsigned m=(unsigned)((t.seconds/60)%1440);vibe_snprintf(s,sizeof(s),"%02u:%02u",m/60,m%60);if(strcmp(s,panel_clock)){cpstr(panel_clock,sizeof(panel_clock),s);dock_damage();}}}
-static void init_desktop(void){settings_load();pins_load();refresh_clock();windows[NOTES]=(window_t){.x=60,.y=100,.w=780,.h=590};windows[FILES]=(window_t){.x=850,.y=88,.w=990,.h=650};windows[TERM]=(window_t){.x=170,.y=370,.w=900,.h=560};windows[MONITOR]=(window_t){.x=1310,.y=460,.w=540,.h=440};windows[NETWORK]=(window_t){.x=1100,.y=120,.w=620,.h=550};windows[SETTINGS]=(window_t){.x=620,.y=300,.w=780,.h=515};windows[CALC]=(window_t){.x=940,.y=220,.w=408,.h=310};windows[STORE]=(window_t){.x=660,.y=180,.w=690,.h=610};windows[PLAYER]=(window_t){.x=460,.y=180,.w=820,.h=560};windows[BROWSER]=(window_t){.x=300,.y=120,.w=1282,.h=755};for(int i=0;i<MAX_WINDOWS;i++){window_t *w=&windows[i];w->w=min_i(w->w,SCREEN_WIDTH-24);w->h=min_i(w->h,BOTTOM-24);w->x=clamp(w->x,8,SCREEN_WIDTH-w->w-8);w->y=clamp(w->y,8,BOTTOM-w->h-8);}wifi_status_refresh();note_dims();if(note_load(note_path)){note_safe=0;}request_redraw();}
+static int desktop_display_refresh(void){
+    struct vm_display_info d;
+    if(vibe_display_close())return -1;
+    int r=-1;
+    for(unsigned i=0;i<300;i++){r=vibe_display_open(&d);if(!r||vibe_errno!=11)break;vibe_nanosleep(10000000);}
+    if(r)return -1;
+    if(d.format!=VM_PIX_XRGB8888||d.width<320||d.height<240||
+       d.width>SCREEN_WIDTH_MAX||d.height>SCREEN_HEIGHT_MAX||d.stride!=d.width*4)return -1;
+    if((int)d.width!=screen_width||(int)d.height!=screen_height){
+        screen_width=(int)d.width;screen_height=(int)d.height;
+        if(mx>=screen_width)mx=screen_width-1;
+        if(my>=screen_height)my=screen_height-1;
+        pressed=selecting=tray_volume_drag=0;drag=resize=-1;selecting=0;file_drag_candidate=file_dragging=0;
+        ctx_close();
+        fit_all_windows(1);
+    }
+    present_waiting=0;
+    request_redraw();
+    return 0;
+}
+static void init_desktop(void){settings_load();for(int i=0;i<MAX_WINDOWS;i++){window_default(i,&windows[i]);windows[i].active=windows[i].minimized=0;}mx=screen_width/2;my=screen_height/2;pins_load();refresh_clock();display_apply(0);fit_all_windows(1);wifi_status_refresh();note_dims();if(note_load(note_path)){note_safe=0;}request_redraw();}
 /* Actual guest smoke path, invoked only by the automated QEMU test. */
 static int video_smoke(void){open_window(PLAYER);video_open("/etc/demo.y4m");if(!video_ready||video_count!=24){vibe_printf("[VIDEO] FAIL open sample: %s\n",video_message);video_close();vibe_display_close();return 1;}uint32_t first=0,second=0;for(unsigned i=0;i<video.bytes;i++)first=first*33u+video_frame[i];if(compose_damage(screen_rect())){video_close();vibe_display_close();return 1;}video_due=player_now();video_tick();if(!video_ready||!video_index){video_close();vibe_display_close();return 1;}for(unsigned i=0;i<video.bytes;i++)second=second*33u+video_frame[i];if(first==second||compose_damage(screen_rect())){video_close();vibe_display_close();return 1;}unsigned n=video_count;video_close();if(vibe_display_close())return 1;vibe_printf("[VIDEO] PASS native Y4M file, %u frames, timer advance, GPU presentation and cleanup\n",n);return 0;}
-int main(int argc,char **argv,char **env){(void)env;int once=argc>1&&!strcmp(argv[1],"--once");struct vm_display_info d;int r=-1;for(unsigned i=0;i<300;i++){r=vibe_display_open(&d);if(!r||vibe_errno!=11)break;vibe_nanosleep(10000000);}if(r){vibe_printf("[DESKTOP] Cannot open GPU: %d\n",vibe_errno);return 1;}if(d.width!=SCREEN_WIDTH||d.height!=SCREEN_HEIGHT||d.stride!=SCREEN_WIDTH*4||d.format!=VM_PIX_XRGB8888){vibe_display_close();vibe_printf("[DESKTOP] Unsupported mode\n");return 1;}struct vm_input_info input={0};if(vibe_input_info(&input)){vibe_display_close();return 1;}unsigned dropped=input.dropped;init_desktop();vibe_printf("[DESKTOP] Native desktop %ux%u ready; input devices=%u\n",SCREEN_WIDTH,SCREEN_HEIGHT,input.devices);if(argc>1&&!strcmp(argv[1],"--video-smoke"))return video_smoke();unsigned tick=0;struct vm_time mt={0};vibe_clock_get(VM_CLOCK_MONOTONIC,&mt);uint64_t monitor_at=mt.seconds*1000000000ull+mt.nanoseconds+1000000000ull;while(!quit){if(once&&nonempty(damage)){damage_t rgn=damage;damage=(damage_t){0};if(compose_damage(rgn))return 1;break;}if(render_service()){vibe_printf("[DESKTOP] GPU present failed errno=%d\n",vibe_errno);break;}struct vm_input_event e;for(unsigned i=0;i<256&&!vibe_input_read(&e);i++){handle_input(&e);if(quit)break;}term_poll();if(exit_pending&&term_child<0)quit=1;studio_poll();calc_poll();store_poll();browser_poll();probe_poll();dhcp_ui_poll();audio_tick();video_tick();tray_poll();file_job_tick();if(++tick>=16){tick=0;refresh_clock();if(!vibe_input_info(&input)&&input.dropped!=dropped){dropped=input.dropped;keys.shift=keys.ctrl=keys.alt=0;pressed=selecting=tray_volume_drag=0;file_drag_candidate=file_dragging=0;drag=resize=-1;notify("Input overflow - retry");}}if(windows[MONITOR].active&&!windows[MONITOR].minimized&&drag<0&&resize<0&&!vibe_clock_get(VM_CLOCK_MONOTONIC,&mt)){uint64_t now=mt.seconds*1000000000ull+mt.nanoseconds;if(now>=monitor_at){monitor_refresh();refresh_clock();monitor_at=now+1000000000ull;}}if((!nonempty(damage)||present_waiting)&&!quit)vibe_nanosleep(4000000);}if(term_child>=0){if(term_fd!=~0u)term_send_raw("\x03exit\r",6);for(unsigned t=0;t<100&&term_child>=0;t++){term_poll();vibe_nanosleep(10000000);}if(term_child>=0){desktop_native(VM_SYS_KILL_CHILD,(uint64_t)term_child,0,0);vibe_wait(term_child);term_child=-1;}if(term_fd!=~0u){vibe_close(term_fd);term_fd=~0u;}}calc_close();for(unsigned t=0;t<100&&calc_child>=0;t++){calc_poll();vibe_nanosleep(10000000);}if(calc_child>=0){desktop_native(VM_SYS_KILL_CHILD,(uint64_t)calc_child,0,0);vibe_wait(calc_child);vibe_unmap(calc_surface,sizeof(*calc_surface));}browser_shutdown();video_close();audio_stop();wifi_wipe();if(probe_handle>=0)probe_finish("Link test cancelled");vibe_printf("[DESKTOP] frames=%u blits=%u pixels=%llu\n",frames,blits,(unsigned long long)painted_pixels);if(present_waiting){for(unsigned t=0;t<1000&&present_waiting;t++){if(render_service())break;vibe_nanosleep(1000000);}}if(vibe_display_close())return 1;return once||quit?0:1;}
+int main(int argc,char **argv,char **env){(void)env;int once=argc>1&&!strcmp(argv[1],"--once");struct vm_display_info d;int r=-1;for(unsigned i=0;i<300;i++){r=vibe_display_open(&d);if(!r||vibe_errno!=11)break;vibe_nanosleep(10000000);}if(r){vibe_printf("[DESKTOP] Cannot open GPU: %d\n",vibe_errno);return 1;}if(d.format!=VM_PIX_XRGB8888||d.width<320||d.height<240||d.width>SCREEN_WIDTH_MAX||d.height>SCREEN_HEIGHT_MAX||d.stride!=d.width*4){vibe_display_close();vibe_printf("[DESKTOP] Unsupported mode\n");return 1;}screen_width=(int)d.width;screen_height=(int)d.height;struct vm_input_info input={0};if(vibe_input_info(&input)){vibe_display_close();return 1;}unsigned dropped=input.dropped;init_desktop();vibe_printf("[DESKTOP] Native desktop %ux%u ready; input devices=%u\n",SCREEN_WIDTH,SCREEN_HEIGHT,input.devices);if(argc>1&&!strcmp(argv[1],"--video-smoke"))return video_smoke();unsigned tick=0;struct vm_time mt={0};vibe_clock_get(VM_CLOCK_MONOTONIC,&mt);uint64_t monitor_at=mt.seconds*1000000000ull+mt.nanoseconds+1000000000ull;while(!quit){if(once&&nonempty(damage)){damage_t rgn=damage;damage=(damage_t){0};if(compose_damage(rgn))return 1;break;}if(render_service()){vibe_printf("[DESKTOP] GPU present failed errno=%d\n",vibe_errno);break;}struct vm_input_event e;for(unsigned i=0;i<256&&!vibe_input_read(&e);i++){handle_input(&e);if(quit)break;}term_poll();if(exit_pending&&term_child<0)quit=1;studio_poll();calc_poll();store_poll();browser_poll();probe_poll();dhcp_ui_poll();audio_tick();video_tick();tray_poll();file_job_tick();if(++tick>=16){tick=0;refresh_clock();if(!vibe_input_info(&input)&&input.dropped!=dropped){dropped=input.dropped;keys.shift=keys.ctrl=keys.alt=0;pressed=selecting=tray_volume_drag=0;file_drag_candidate=file_dragging=0;drag=resize=-1;notify("Input overflow - retry");}}if(windows[MONITOR].active&&!windows[MONITOR].minimized&&drag<0&&resize<0&&!vibe_clock_get(VM_CLOCK_MONOTONIC,&mt)){uint64_t now=mt.seconds*1000000000ull+mt.nanoseconds;if(now>=monitor_at){monitor_refresh();refresh_clock();monitor_at=now+1000000000ull;}}if((!nonempty(damage)||present_waiting||display_soft_paced())&&!quit)vibe_nanosleep(4000000);}if(term_child>=0){if(term_fd!=~0u)term_send_raw("\x03exit\r",6);for(unsigned t=0;t<100&&term_child>=0;t++){term_poll();vibe_nanosleep(10000000);}if(term_child>=0){desktop_native(VM_SYS_KILL_CHILD,(uint64_t)term_child,0,0);vibe_wait(term_child);term_child=-1;}if(term_fd!=~0u){vibe_close(term_fd);term_fd=~0u;}}calc_close();for(unsigned t=0;t<100&&calc_child>=0;t++){calc_poll();vibe_nanosleep(10000000);}if(calc_child>=0){desktop_native(VM_SYS_KILL_CHILD,(uint64_t)calc_child,0,0);vibe_wait(calc_child);vibe_unmap(calc_surface,sizeof(*calc_surface));}browser_shutdown();video_close();audio_stop();wifi_wipe();if(probe_handle>=0)probe_finish("Link test cancelled");vibe_printf("[DESKTOP] frames=%u blits=%u pixels=%llu\n",frames,blits,(unsigned long long)painted_pixels);if(present_waiting){for(unsigned t=0;t<1000&&present_waiting;t++){if(render_service())break;vibe_nanosleep(1000000);}}if(vibe_display_close())return 1;return once||quit?0:1;}

@@ -65,6 +65,9 @@ int vibe_display_open(struct vm_display_info *);
 int vibe_display_blit(const struct vm_display_blit *);
 int vibe_display_present(void);
 int vibe_display_close(void);
+/* width/height 0 keep the current mode; fps 0 selects VSync/default timing.
+ * Returns -95 when the display backend is fixed (QEMU VirtIO). */
+int vibe_display_configure(unsigned width, unsigned height, unsigned fps);
 int vibe_input_info(struct vm_input_info *);
 int vibe_input_read(struct vm_input_event *);
 long vibe_clipboard_set(const void *, size_t);

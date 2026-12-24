@@ -30,5 +30,12 @@ int v3d_triangle(int x0, int y0, int x1, int y1, int x2, int y2,
 /* Each triangle is six bounded coordinates followed by a packed color. */
 int v3d_batch(unsigned side, const uint32_t *triangles, unsigned count,
              uint32_t background, uint32_t *out, unsigned out_count);
+/* Hardware scale/compose: render a linear XRGB8888 source into a linear
+ * RGBA8888 destination through QPU TMU direct lookups. Destination pitch must
+ * equal width * 4 and both buffers must lie in the platform DMA ranges. */
+int v3d_blit(void *dst, unsigned dst_w, unsigned dst_h, unsigned dst_pitch,
+             const void *src, unsigned src_w, unsigned src_h, unsigned src_stride,
+             uint32_t background);
+int v3d_blit_available(void);
 
 #endif

@@ -79,6 +79,7 @@ int vibe_display_open(struct vm_display_info *i){return (int)checked(native(VM_S
 int vibe_display_blit(const struct vm_display_blit *r){return (int)checked(native(VM_SYS_DISPLAY_BLIT,(uintptr_t)r,0,0));}
 int vibe_display_present(void){return (int)checked(native(VM_SYS_DISPLAY_PRESENT,0,0,0));}
 int vibe_display_close(void){return (int)checked(native(VM_SYS_DISPLAY_CLOSE,0,0,0));}
+int vibe_display_configure(unsigned width,unsigned height,unsigned fps){for(unsigned t=0;t<250;t++){long r=native(VM_SYS_DISPLAY_CONFIGURE,width,height,fps);if(r>=0){vibe_errno=0;return (int)r;}if(r!=-11){vibe_errno=(int)-r;return -1;}if(t==249)break;vibe_nanosleep(2000000);}vibe_errno=11;return -1;}
 int vibe_input_info(struct vm_input_info *i){return (int)checked(native(VM_SYS_INPUT_INFO,(uintptr_t)i,0,0));}
 int vibe_input_read(struct vm_input_event *e){return (int)checked(native(VM_SYS_INPUT_READ,(uintptr_t)e,0,0));}
 long vibe_clipboard_set(const void *p,size_t n){return checked(native(VM_SYS_CLIPBOARD_SET,(uintptr_t)p,n,0));}

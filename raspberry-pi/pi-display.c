@@ -4,12 +4,7 @@
 #include "pi-console.h"
 #include "console-glyphs.h"
 
-#ifdef VM_SELFHOST
-#define PI_LOGICAL_WIDTH 1920u
-#define PI_LOGICAL_HEIGHT 1080u
-static unsigned xmap[PI_DISPLAY_MAX_WIDTH];
-static uint16_t left[2][PI_LOGICAL_HEIGHT],right[2][PI_LOGICAL_HEIGHT];
-#endif
+static uint16_t src_left[PI_DISPLAY_MAX_HEIGHT],src_right[PI_DISPLAY_MAX_HEIGHT];
 
 #define PI_MBOX_BASE UINT64_C(0x3f00b880)
 #define PI_VC_LIMIT UINT64_C(0x3f000000)
@@ -37,7 +32,10 @@ static volatile uint32_t property[48] __attribute__((aligned(64)));
 static struct {
     volatile uint32_t *base;
     unsigned width, height, pitch, front;
-    int vsync, failed;
+    uintptr_t ram_end;
+    unsigned fps, boot_width, boot_height;
+    uint32_t last_flip_us;
+    int vsync, failed, flip_valid;
 } screen;
 static struct { uintptr_t start, end; } v3d_dma;
 
@@ -178,6 +176,7 @@ static int wait_vsync(void) {
 }
 
 int pi_display_open(uint64_t arm_ram_end, int full_hd) {
+    screen.ram_end = (uintptr_t)arm_ram_end;
     unsigned width = 640, height = 480;
     tag(2, PI_TAG_GET_PHYSICAL, 8, 0, 0);
     if (!property_call(8, 100000) && response(2, 8) && supported(property[5], property[6])) {
@@ -189,15 +188,18 @@ int pi_display_open(uint64_t arm_ram_end, int full_hd) {
     int result = allocate(width, height, arm_ram_end);
     if (result && (width != 640 || height != 480)) result = allocate(640, 480, arm_ram_end);
     if (result) return result;
+    screen.boot_width = screen.width;
+    screen.boot_height = screen.height;
+    for (unsigned y = 0; y < screen.height; y++) {
+        src_left[y] = 0;
+        src_right[y] = (uint16_t)screen.width;
+    }
     result = wait_vsync();
     if (result != 0 && result != -95) {
         __atomic_store_n(&screen.failed, 1, __ATOMIC_RELEASE);
         return result;
     }
     screen.vsync = !result;
-#ifdef VM_SELFHOST
-    for(unsigned x=0;x<screen.width;x++)xmap[x]=x*PI_LOGICAL_WIDTH/screen.width;
-#endif
     printf("[PI-DISPLAY] %ux%u double buffer; VSync tag %s\n", screen.width, screen.height,
            screen.vsync ? "available" : "unavailable");
     return 0;
@@ -205,23 +207,68 @@ int pi_display_open(uint64_t arm_ram_end, int full_hd) {
 
 int pi_display_info(struct vm_display_info *info) {
     if (!screen.base || __atomic_load_n(&screen.failed, __ATOMIC_ACQUIRE)) return -19;
-    #ifdef VM_SELFHOST
-    *info = (struct vm_display_info){PI_LOGICAL_WIDTH, PI_LOGICAL_HEIGHT, PI_LOGICAL_WIDTH*4, VM_PIX_XRGB8888};
-#else
     *info = (struct vm_display_info){screen.width, screen.height, screen.width * 4, VM_PIX_XRGB8888};
-#endif
+    return 0;
+}
+
+int pi_display_configure(unsigned width, unsigned height, unsigned fps) {
+    if (!width && !height && !fps) {
+        int r = pi_display_set_mode(screen.boot_width, screen.boot_height);
+        if (r) return r;
+        return pi_display_set_fps(0);
+    }
+    if (width) {
+        int r = pi_display_set_mode(width, height);
+        if (r) return r;
+    }
+    return pi_display_set_fps(fps);
+}
+
+int pi_display_set_fps(unsigned fps) {
+    if (fps > 240) return -22;
+    screen.fps = fps;
+    if (!fps) screen.flip_valid = 0;
+    return 0;
+}
+
+int pi_display_set_mode(unsigned width, unsigned height) {
+    if (!screen.base || __atomic_load_n(&screen.failed, __ATOMIC_ACQUIRE)) return -19;
+    if (!supported(width, height)) return -22;
+    if (screen.width == width && screen.height == height) return 0;
+    int result = allocate(width, height, screen.ram_end);
+    if (result) return result;
+    screen.front = 0;
+    screen.failed = 0;
+    screen.flip_valid = 0;
+    for (unsigned y = 0; y < screen.height; y++) {
+        src_left[y] = 0;
+        src_right[y] = (uint16_t)screen.width;
+    }
+    result = wait_vsync();
+    if (result == -95) {
+        screen.vsync = 0;
+        result = 0;
+    } else if (result) {
+        __atomic_store_n(&screen.failed, 1, __ATOMIC_RELEASE);
+        return result;
+    } else {
+        screen.vsync = 1;
+    }
+    printf("[PI-DISPLAY] mode %ux%u double buffer\n", screen.width, screen.height);
     return 0;
 }
 
 void pi_display_damage(unsigned x,unsigned y,unsigned w,unsigned h){
-#ifdef VM_SELFHOST
-    for(unsigned b=0;b<2;b++)for(unsigned r=y;r<y+h;r++){
-        if(!right[b][r]||x<left[b][r])left[b][r]=x;
-        if(x+w>right[b][r])right[b][r]=x+w;
+    if(!screen.base)return;
+    unsigned x0=x<screen.width?x:screen.width;
+    unsigned x1=x+w<screen.width?x+w:screen.width;
+    unsigned y1=y+h<screen.height?y+h:screen.height;
+    for(unsigned r=y;r<y1;r++){
+        if(x1>x0){
+            if(!src_right[r]||x0<src_left[r])src_left[r]=(uint16_t)x0;
+            if(x1>src_right[r])src_right[r]=(uint16_t)x1;
+        }
     }
-#else
-    (void)x;(void)y;(void)w;(void)h;
-#endif
 }
 int pi_display_present(const uint32_t *source) {
     if (!screen.base || __atomic_load_n(&screen.failed, __ATOMIC_ACQUIRE)) return -19;
@@ -229,26 +276,46 @@ int pi_display_present(const uint32_t *source) {
     unsigned offset = back * screen.height;
     uint32_t *destination = (uint32_t *)screen.base + (size_t)offset * (screen.pitch / 4);
     unsigned words_per_row = screen.pitch / 4;
-    for (unsigned y = 0; y < screen.height; y++) {
-        uint32_t *row = destination + (size_t)y * words_per_row;
-        #ifdef VM_SELFHOST
-        const uint32_t *src=source+(size_t)(y*PI_LOGICAL_HEIGHT/screen.height)*PI_LOGICAL_WIDTH;
-        if(screen.width==PI_LOGICAL_WIDTH&&screen.height==PI_LOGICAL_HEIGHT){
-            unsigned l=left[back][y],r=right[back][y];
-            if(r>l){memcpy(row+l,src+l,(r-l)*4);cache_range(row+l,(r-l)*4,0);right[back][y]=0;}
-        }else for(unsigned x=0;x<screen.width;x++)row[x]=src[xmap[x]];
-#else
-        for (unsigned x = 0; x < screen.width; x++) row[x] = source[x];
-        source += screen.width;
-#endif
+    const unsigned width = screen.width, height = screen.height, stride = width * 4u;
+    int gpu_ok = 0;
+    if (v3d_blit_available()) {
+        for (unsigned y = 0; y < height; y++) {
+            unsigned l = src_left[y], r = src_right[y];
+            if (r > l) {
+                cache_range((const uint8_t *)source + (size_t)y * stride + l * 4u,
+                            (size_t)(r - l) * 4u, 0);
+            }
+        }
+        if (!v3d_blit(destination, width, height, screen.pitch,
+                      source, width, height, stride, 0xff000000u)) {
+            gpu_ok = 1;
+            for (unsigned y = 0; y < height; y++) src_left[y] = src_right[y] = 0;
+        }
     }
-#ifdef VM_SELFHOST
-    if(screen.width!=PI_LOGICAL_WIDTH||screen.height!=PI_LOGICAL_HEIGHT)
-#endif
-    cache_range(destination, (size_t)screen.pitch * screen.height, 0);
-    if (screen.vsync && wait_vsync()) {
-        __atomic_store_n(&screen.failed, 1, __ATOMIC_RELEASE);
-        return -5;
+    if (!gpu_ok) {
+        for (unsigned y = 0; y < height; y++) {
+            uint32_t *row = destination + (size_t)y * words_per_row;
+            const uint32_t *src_row = source + (size_t)y * width;
+            memcpy(row, src_row, (size_t)width * 4u);
+        }
+        cache_range(destination, (size_t)screen.pitch * height, 0);
+    }
+    if (screen.vsync) {
+        if (wait_vsync()) {
+            __atomic_store_n(&screen.failed, 1, __ATOMIC_RELEASE);
+            return -5;
+        }
+        if (screen.fps && screen.flip_valid) {
+            uint32_t period = 1000000u / screen.fps;
+            for (unsigned guard = 0; guard < 4; guard++) {
+                uint32_t now = hal_get_time_us();
+                if ((uint32_t)(now - screen.last_flip_us) + period / 8u >= period) break;
+                if (wait_vsync()) {
+                    __atomic_store_n(&screen.failed, 1, __ATOMIC_RELEASE);
+                    return -5;
+                }
+            }
+        }
     }
     tag(2, PI_TAG_OFFSET, 8, 0, offset);
     if (property_call(8, 100000) || !response(2, 8) || property[5] || property[6] != offset) {
@@ -256,14 +323,23 @@ int pi_display_present(const uint32_t *source) {
         return -5;
     }
     screen.front = back;
+    if (screen.vsync) {
+        screen.last_flip_us = hal_get_time_us();
+        screen.flip_valid = 1;
+    }
     return 0;
 }
 
 static uint32_t v3d_address(void *context, const void *address, size_t length) {
     (void)context;
     uintptr_t begin = (uintptr_t)address;
-    if (!length || begin < v3d_dma.start || begin >= v3d_dma.end || length > v3d_dma.end - begin)
-        return 0;
+    size_t fb_bytes = (size_t)screen.pitch * screen.height * 2u;
+    uintptr_t fb_begin = (uintptr_t)screen.base;
+    int in_kernel = begin >= v3d_dma.start && begin < v3d_dma.end &&
+                    length <= v3d_dma.end - begin;
+    int in_fb = screen.base && begin >= fb_begin && begin < fb_begin + fb_bytes &&
+                length <= fb_begin + fb_bytes - begin;
+    if (!length || (!in_kernel && !in_fb)) return 0;
     return (uint32_t)begin | PI_BUS_ALIAS;
 }
 

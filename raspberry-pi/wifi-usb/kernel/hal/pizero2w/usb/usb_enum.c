@@ -7,6 +7,7 @@
 #include "usb_transfer.h"
 #include "dwc2_core.h"
 #include "usb_hid.h"
+#include "mouse_packet.h"
 #include "dwc2_regs.h"
 #include "vm-pi-driver.h"
 
@@ -556,20 +557,45 @@ static int usb_enumerate_device_at(int parent_addr, int port, int speed) {
         usb_info("[USB] Mouse: addr=%d iface=%d ep=%d mps=%d\n",
                  new_addr, mouse_interface, mouse_ep, mouse_mps);
 
-        // SET_PROTOCOL: Switch to Boot Protocol (0) for simple 3-byte reports
+        // Keep the mouse in Report Protocol: Wheel and extended axes are
+        // not guaranteed in the 3-byte Boot Protocol. Parse its descriptor
+        // below to locate X, Y, wheel and buttons regardless of report ID,
+        // bit offsets or axis width.
         usb_setup_packet_t set_protocol = {
             .bmRequestType = 0x21,  // Host to device, Class, Interface
             .bRequest = USB_HID_SET_PROTOCOL,
-            .wValue = USB_HID_PROTOCOL_BOOT,  // 0 = Boot Protocol
+            .wValue = USB_HID_PROTOCOL_REPORT,
             .wIndex = mouse_interface,
             .wLength = 0
         };
         ret = usb_control_transfer(new_addr, &set_protocol, NULL, 0, 0);
-        dev->mouse_boot_protocol = ret >= 0;
+        dev->mouse_boot_protocol = 0;
         if (ret < 0) {
-            usb_info("[USB] Mouse SET_PROTOCOL(iface=%d) failed: %d\n", mouse_interface, ret);
+            usb_info("[USB] Mouse SET_PROTOCOL(REPORT iface=%d) failed: %d\n", mouse_interface, ret);
         } else {
-            usb_info("[USB] Mouse SET_PROTOCOL(iface=%d) OK\n", mouse_interface);
+            usb_info("[USB] Mouse SET_PROTOCOL(REPORT iface=%d) OK\n", mouse_interface);
+        }
+        {
+            uint8_t report_desc[256];
+            usb_setup_packet_t get_hid = {
+                .bmRequestType = 0x81,
+                .bRequest = USB_REQ_GET_DESCRIPTOR,
+                .wValue = (USB_DESC_HID_REPORT << 8),
+                .wIndex = mouse_interface,
+                .wLength = sizeof(report_desc)
+            };
+            int hlen = usb_control_transfer(new_addr, &get_hid, report_desc, sizeof(report_desc), 1);
+            if (hlen > 0 && usb_mouse_parse_layout(report_desc, hlen, &dev->mouse_layout)) {
+                usb_mouse_layout_t *ml = &dev->mouse_layout;
+                usb_info("[USB] Mouse layout id=%d buttons=%d/%d x=%d/%d%s y=%d/%d%s wheel=%d/%d%s bits=%d\n",
+                         ml->report_id, ml->buttons_count, ml->buttons_bit,
+                         ml->x_bits, ml->x_bit, ml->x_signed ? "s" : "u",
+                         ml->y_bits, ml->y_bit, ml->y_signed ? "s" : "u",
+                         ml->wheel_bits, ml->wheel_bit, ml->wheel_signed ? "s" : "u", ml->bits);
+            } else {
+                dev->mouse_layout.valid = 0;
+                usb_info("[USB] Mouse HID report descriptor unavailable/unparsed (%d bytes); using standard layout\n", hlen);
+            }
         }
 
         // SET_IDLE: Set idle rate to 0 (only report on change)

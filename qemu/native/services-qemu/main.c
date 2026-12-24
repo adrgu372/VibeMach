@@ -2518,6 +2518,36 @@ static int share_child(unsigned parent,uint64_t handle,uint64_t request){
     for(unsigned j=0;j<n;j++){struct vp_slot *v=&arena[pp][src+j];arena[cp][dst+j]=(struct vp_slot){.frame=v->frame,.perm=(unsigned char)r.protection,.max_perm=(unsigned char)r.protection};replace_page(cp,dst+j,slot_desc(&arena[cp][dst+j]));}return 0;
 }
 #ifdef VM_TARGET_PI
+enum { PI_CFG_IDLE, PI_CFG_QUEUED, PI_CFG_DONE };
+static unsigned pi_cfg_state, pi_cfg_width, pi_cfg_height, pi_cfg_fps;
+static int pi_cfg_result;
+static void pi_display_config_service(void) {
+    if (__atomic_load_n(&pi_cfg_state, __ATOMIC_ACQUIRE) != PI_CFG_QUEUED) return;
+    pi_cfg_result = pi_display_configure(pi_cfg_width, pi_cfg_height, pi_cfg_fps);
+    __atomic_store_n(&pi_cfg_state, PI_CFG_DONE, __ATOMIC_RELEASE);
+}
+static int64_t display_configure_pi(unsigned proc, uint64_t width, uint64_t height,
+                                    uint64_t fps) {
+    if (!(proc_caps[proc] & VM_CAP_DISPLAY)) return -13;
+    if (display_owner != proc + 1) return -13;
+    unsigned state = __atomic_load_n(&pi_cfg_state, __ATOMIC_ACQUIRE);
+    if (state == PI_CFG_DONE) {
+        int result = pi_cfg_result;
+        __atomic_store_n(&pi_cfg_state, PI_CFG_IDLE, __ATOMIC_RELEASE);
+        return result;
+    }
+    if (state == PI_CFG_QUEUED) return -11;
+    if (__atomic_load_n(&pi_flip, __ATOMIC_ACQUIRE) != PI_FLIP_IDLE) return -11;
+    if ((width == 0) != (height == 0)) return -22;
+    if (width > UINT32_MAX || height > UINT32_MAX || fps > 240) return -22;
+    pi_cfg_width = (unsigned)width;
+    pi_cfg_height = (unsigned)height;
+    pi_cfg_fps = (unsigned)fps;
+    pi_cfg_result = 0;
+    __atomic_store_n(&pi_cfg_state, PI_CFG_QUEUED, __ATOMIC_RELEASE);
+    ipi(1);
+    return -11;
+}
 static void pi_flip_service(void) {
     if (__atomic_load_n(&pi_flip, __ATOMIC_ACQUIRE) != PI_FLIP_QUEUED) return;
     int result = pi_display_present(framebuffer);
@@ -2741,14 +2771,33 @@ static int wifi_syscall(unsigned proc, unsigned operation, uint64_t address) {
 #endif
 
 #include "abi/power_calls.h"
-/* Executed only by the CPU0 filesystem worker. Fence new writes before PSCI.
+#ifdef VM_TARGET_PI
+/* BCM2835/BCM2710 PM watchdog block. Linux resets through these registers;
+ * setting the RSTS halt partition (0x555) before the watchdog reset makes
+ * bootcode.bin stop instead of rebooting, which is the Raspberry Pi
+ * software power-off path. */
+#define PI_PM_RSTC UINT64_C(0x3f10001c)
+#define PI_PM_RSTS UINT64_C(0x3f100020)
+#define PI_PM_WDOG UINT64_C(0x3f100024)
+#define PI_PM_PASSWORD UINT32_C(0x5a000000)
+static void pi_pm_reset(int halt){
+    volatile uint32_t *rstc=(volatile uint32_t *)(uintptr_t)PI_PM_RSTC;
+    volatile uint32_t *rsts=(volatile uint32_t *)(uintptr_t)PI_PM_RSTS;
+    volatile uint32_t *wdog=(volatile uint32_t *)(uintptr_t)PI_PM_WDOG;
+    if(halt){*rsts=*rsts|PI_PM_PASSWORD|0x555u;asm volatile("dsb sy":::"memory");}
+    *wdog=PI_PM_PASSWORD|10u;
+    uint32_t val=*rstc;
+    val=(val&0xffffffcfu)|PI_PM_PASSWORD|0x20u;
+    *rstc=val;
+    asm volatile("dsb sy":::"memory");
+    for(;;)asm volatile("wfe":::"memory");
+}
+#endif
+/* Executed only by the CPU0 filesystem worker. Fence new writes before reset.
  * This is a confirmed system-wide operation, not a per-process exit. */
 static long power_control(unsigned proc,uint64_t mode,uint64_t confirm){
     if(confirm!=VM_POWER_CONFIRM||(mode!=VM_POWER_OFF&&mode!=VM_POWER_REBOOT))return -22;
     if(!(proc_caps[proc]&VM_CAP_MOUNT)||!(proc_caps[proc]&VM_CAP_DISK_WRITE))return -13;
-#ifdef VM_TARGET_PI
-    if(mode==VM_POWER_REBOOT)return -38; /* no untested hardware-reset sequence */
-#endif
     if(!fs_active)return -16;
     if(disk.mounted){
         if(txn.failed||persistent.failed||disk.cache.write_failed)return -5;
@@ -2759,7 +2808,10 @@ static long power_control(unsigned proc,uint64_t mode,uint64_t confirm){
     __atomic_store_n(&stop,1,__ATOMIC_RELEASE);
 #ifdef VM_TARGET_PI
     pi_audio_shutdown();
-    puts("[PI] HALTED\n"); /* safe to remove power; no PSCI on BCM2837 */
+    puts(mode==VM_POWER_REBOOT?"[PI] reboot via PM watchdog\n":"[PI] power off via PM watchdog halt\n");
+    uint32_t start=hal_get_time_us();
+    while(hal_get_time_us()-start<20000u){}
+    pi_pm_reset(mode==VM_POWER_OFF);
 #else
     psci(mode==VM_POWER_REBOOT?0x84000009u:0x84000008u,0,0,0);
 #endif
@@ -2967,6 +3019,13 @@ static enum vm_state user_svc(unsigned i,uint64_t tick){
         }
         case VM_SYS_SHARE_CHILD:x[0]=(uint64_t)(int64_t)share_child(i,a,x[1]);break;
         case VM_SYS_DISPLAY_OPEN:case VM_SYS_DISPLAY_BLIT:case VM_SYS_DISPLAY_PRESENT:case VM_SYS_DISPLAY_CLOSE:case VM_SYS_INPUT_READ:case VM_SYS_INPUT_INFO:x[0]=(uint64_t)display_syscall(s->proc,(unsigned)x[8],a);break;
+        case VM_SYS_DISPLAY_CONFIGURE:
+#ifdef VM_TARGET_PI
+            x[0]=(uint64_t)(int64_t)display_configure_pi(s->proc,a,x[1],x[2]);
+#else
+            x[0]=(uint64_t)(int64_t)-95;
+#endif
+            break;
         case VM_SYS_CAPS:x[0]=proc_caps[s->proc];break;
         case VM_SYS_RESTRICT:if(a&~VM_CAP_ALL||a&~proc_caps[s->proc])x[0]=(uint64_t)-13;else{if(!(a&VM_CAP_NETWORK))vn_close_owner(&network,s->proc);if(!(a&VM_CAP_DISPLAY))display_release(s->proc);proc_caps[s->proc]=(unsigned)a;x[0]=0;}break;
         case VM_SYS_DHCP_START:case VM_SYS_DHCP_INFO:case VM_SYS_DHCP_STATIC:case VM_SYS_NET_STATS:{
@@ -3395,6 +3454,7 @@ static void dispatch(unsigned cpu){
                 usb_attempted = 1;
                 if (pi_usb_start()) puts("[PI] USB unavailable; serial console active\n");
             }
+            pi_display_config_service();
             pi_flip_service();
             pi_display_gpu_service();
             vm_lock(&sched);int console_visible=!display_owner && __atomic_load_n(&pi_flip,__ATOMIC_ACQUIRE)==PI_FLIP_IDLE;vm_unlock(&sched);

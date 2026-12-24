@@ -3,6 +3,7 @@
 #include "v3d.h"
 #include "v3d_cl.h"
 #include "v3d_draw.h"
+#include "v3d_blit.h"
 
 static struct v3d_platform platform;
 #define V3D(off) (platform.registers[(off) / sizeof(uint32_t)])
@@ -147,7 +148,17 @@ static struct {
     uint32_t pixels[V3D_MAX_SIDE*V3D_MAX_SIDE];
     uint32_t after[1024];
 } draw_surface __attribute__((aligned(4096)));
-static int ready, failed, busy, batch_ready, configured;
+static uint32_t blit_shader[V3D_BLIT_SHADER_WORDS] __attribute__((aligned(64)));
+static uint32_t blit_uniforms[2][V3D_BLIT_UNIFORM_WORDS] __attribute__((aligned(64)));
+static uint8_t blit_record[2][V3D_BLIT_RECORD_BYTES] __attribute__((aligned(64)));
+static uint8_t blit_vertices[2][V3D_BLIT_VERTEX_BYTES] __attribute__((aligned(64)));
+static uint8_t blit_index[V3D_BLIT_INDEX_BYTES] __attribute__((aligned(64)));
+static uint8_t blit_bcl[V3D_BLIT_BCL_MAX_BYTES] __attribute__((aligned(64)));
+static uint8_t blit_rcl[V3D_BLIT_RCL_MAX_BYTES] __attribute__((aligned(64)));
+static uint8_t blit_tilestate[V3D_BLIT_TILESTATE_BYTES] __attribute__((aligned(4096)));
+static uint32_t blit_test_src[100u * 75u] __attribute__((aligned(4096)));
+static struct { uint32_t pixels[160u * 120u]; uint32_t guard[1024]; } blit_test_dst __attribute__((aligned(4096)));
+static int ready, failed, busy, batch_ready, blit_ready, configured;
 static uint32_t snapshot[V3D_MAX_TRIANGLES*7];
 /* Shared DMA buffers stay exclusively owned across binning and render. */
 /* The Pi bring-up executes on CPU0 only, with DAIF masked and MMU off.
@@ -251,6 +262,101 @@ static void set_vertex(unsigned t,unsigned n,int x,int y) {
     uint8_t *p=vertices[t]+n*12u;
     v3d_emit16(p,(uint16_t)(x*16)); v3d_emit16(p+2,(uint16_t)(y*16));
     v3d_emit32(p+4,0x3f800000); v3d_emit32(p+8,0x3f800000);
+}
+static void blit_vertex(unsigned t,unsigned n,int x,int y) {
+    uint8_t *p=blit_vertices[t]+n*12u;
+    v3d_emit16(p,(uint16_t)(x*16)); v3d_emit16(p+2,(uint16_t)(y*16));
+    v3d_emit32(p+4,0x3f800000); v3d_emit32(p+8,0x3f800000);
+}
+static int blit_execute(void *dst,unsigned dst_w,unsigned dst_h,unsigned dst_pitch,
+                        const void *src,unsigned src_w,unsigned src_h,unsigned src_stride,
+                        uint32_t background) {
+    if (!dst || !src || !dst_w || !dst_h || !src_w || !src_h ||
+        dst_w > V3D_BLIT_MAX_TILES_X*64u || dst_h > V3D_BLIT_MAX_TILES_Y*64u ||
+        src_w > 1920u || src_h > 1080u || dst_pitch != dst_w*4u ||
+        src_stride < src_w*4u || src_stride > 8192u || (src_stride & 3u) ||
+        ((uintptr_t)src & 3u) || ((uintptr_t)dst & 3u)) return -2;
+    uint64_t sx = (((uint64_t)src_w << 12) + dst_w/2u) / dst_w;
+    uint64_t sy = (((uint64_t)src_h << 12) + dst_h/2u) / dst_h;
+    if (!sx || !sy || sx > 0xffffffffu || sy > 0xffffffffu ||
+        (uint64_t)(dst_w-1u)*sx >= (1u << 24) ||
+        (uint64_t)(dst_h-1u)*sy >= (1u << 24)) return -2;
+    unsigned tx=(dst_w+63u)/64u, ty=(dst_h+63u)/64u, tiles=tx*ty;
+    if (!tiles || tiles > V3D_BLIT_MAX_TILES || 48u*tiles > sizeof(blit_tilestate)) return -2;
+    uint32_t ta=bus(tilemem,sizeof(tilemem)), sp=bus(spillmem,sizeof(spillmem));
+    uint32_t ts=bus(blit_tilestate,sizeof(blit_tilestate));
+    uint32_t sr=bus(blit_record,sizeof(blit_record));
+    uint32_t ix=bus(blit_index,sizeof(blit_index));
+    uint32_t sc=bus(blit_shader,sizeof(blit_shader));
+    uint32_t un=bus(blit_uniforms,sizeof(blit_uniforms));
+    uint32_t vt=bus(blit_vertices,sizeof(blit_vertices));
+    uint32_t bc=bus(blit_bcl,sizeof(blit_bcl));
+    uint32_t rc=bus(blit_rcl,sizeof(blit_rcl));
+    uint32_t target=bus(dst,(size_t)dst_h*dst_pitch);
+    uint32_t source=bus(src,(size_t)src_h*src_stride);
+    if (!ta||!ts||!sp||!sr||!ix||!sc||!un||!vt||!bc||!rc||!target||!source||!idle()) return -4;
+    if (target & 4095u) return -2;
+    uint32_t seg=ta&0xf0000000u;
+    if (((ta+sizeof(tilemem)-1)&0xf0000000u)!=seg ||
+        (sp&0xf0000000u)!=seg || ((sp+sizeof(spillmem)-1)&0xf0000000u)!=seg ||
+        (ts&0xf0000000u)!=seg || ((ts+sizeof(blit_tilestate)-1)&0xf0000000u)!=seg) return -4;
+    size_t shader_words=v3d_build_blit_shader(blit_shader,sizeof(blit_shader)/sizeof(blit_shader[0]));
+    if (!shader_words) return -5;
+    uint32_t max_offset=(uint32_t)((uint64_t)src_h*src_stride - 4u);
+    for (unsigned t=0;t<2u;++t) {
+        blit_uniforms[t][0]=src_stride;
+        blit_uniforms[t][1]=(uint32_t)sx;
+        blit_uniforms[t][2]=(uint32_t)sy;
+        blit_uniforms[t][3]=max_offset;
+        blit_uniforms[t][4]=source;
+        for (unsigned j=5;j<V3D_BLIT_UNIFORM_WORDS;++j) blit_uniforms[t][j]=0;
+        blit_record[t][0]=1; blit_record[t][1]=12; blit_record[t][2]=1; blit_record[t][3]=0;
+        v3d_emit32(blit_record[t]+4,sc);
+        v3d_emit32(blit_record[t]+8,un+t*sizeof(blit_uniforms[0]));
+        v3d_emit32(blit_record[t]+12,vt+t*sizeof(blit_vertices[0]));
+    }
+    blit_vertex(0,0,-1,-1); blit_vertex(0,1,(int)dst_w+1,-1); blit_vertex(0,2,(int)dst_w+1,(int)dst_h+1);
+    blit_vertex(1,0,-1,-1); blit_vertex(1,1,(int)dst_w+1,(int)dst_h+1); blit_vertex(1,2,-1,(int)dst_h+1);
+    blit_index[0]=0; blit_index[1]=1; blit_index[2]=2;
+    for (unsigned i=3;i<sizeof(blit_index);++i) blit_index[i]=0;
+    size_t state_bytes=(size_t)48u*tiles;
+    for (size_t i=0;i<state_bytes;++i) blit_tilestate[i]=0;
+    size_t bn=v3d_bin_blit(blit_bcl,sizeof(blit_bcl),ta,sizeof(tilemem),ts,
+                           dst_w,dst_h,sr,sr+sizeof(blit_record[0]),ix,2);
+    size_t rn=v3d_render_blit(blit_rcl,sizeof(blit_rcl),target,ta,background,dst_w,dst_h);
+    if (bn!=39u+19u*2u || rn!=36u+9u*tiles) return -5;
+    clean(tilemem,sizeof(tilemem)); clean(spillmem,sizeof(spillmem));
+    clean(blit_tilestate,state_bytes);
+    clean(blit_shader,shader_words*4u);
+    clean(blit_uniforms,sizeof(blit_uniforms));
+    clean(blit_record,sizeof(blit_record));
+    clean(blit_vertices,sizeof(blit_vertices));
+    clean(blit_index,sizeof(blit_index));
+    clean(blit_bcl,bn); clean(blit_rcl,rn);
+    V3D(INTCTL)=15u; barrier();
+    V3D(BPOA)=sp; barrier(); V3D(BPOS)=sizeof(spillmem); barrier();
+    V3D(L2CACTL)=4; V3D(SLCACTL)=0x0f0f0f0fu; barrier();
+    if (submit(0,bc,bn)) { disable(); return -6; }
+    barrier();
+    if (submit(1,rc,rn)) { disable(); return -7; }
+    invalidate(dst,(size_t)dst_h*dst_pitch);
+    return 0;
+}
+int v3d_blit_available(void) {
+#ifdef V3D_DIAG_SINGLE_CORE
+    return ready && blit_ready;
+#else
+    return __atomic_load_n(&ready,__ATOMIC_ACQUIRE) && __atomic_load_n(&blit_ready,__ATOMIC_ACQUIRE);
+#endif
+}
+int v3d_blit(void *dst,unsigned dst_w,unsigned dst_h,unsigned dst_pitch,
+             const void *src,unsigned src_w,unsigned src_h,unsigned src_stride,
+             uint32_t background) {
+    if (!v3d_blit_available()) return -1;
+    if (!acquire()) return -2;
+    int rc = ready && !failed && blit_ready ?
+        blit_execute(dst,dst_w,dst_h,dst_pitch,src,src_w,src_h,src_stride,background) : -1;
+    release(); return rc;
 }
 static int draw_batch(unsigned side,const uint32_t *tri,unsigned count,uint32_t bg,int verbose) {
     if (!v3d_valid_side(side)||!tri||!count||count>V3D_MAX_TRIANGLES) return -3;
@@ -377,6 +483,33 @@ static int batch_selftest(unsigned side) {
     v3d_log("[V3D] batch %ux%u colors=%u/%u bg=%u bad=%u us=%u\n",side,side,ca,cb,cc,bad,time_us()-start);
     return bad||!ca||!cb||!cc?-9:0;
 }
+static int blit_selftest(void) {
+    const uint32_t bg=0xff135724u;
+    for (unsigned y=0;y<75u;++y) for (unsigned x=0;x<100u;++x)
+        blit_test_src[y*100u+x]=0xff000000u | (y<<16) | (x<<8) | ((x+y)&255u);
+    for (unsigned i=0;i<sizeof(blit_test_dst.pixels)/sizeof(blit_test_dst.pixels[0]);++i)
+        blit_test_dst.pixels[i]=~bg;
+    for (unsigned i=0;i<sizeof(blit_test_dst.guard)/sizeof(blit_test_dst.guard[0]);++i)
+        blit_test_dst.guard[i]=GUARD;
+    uint32_t start=time_us();
+    clean(blit_test_src,sizeof(blit_test_src));
+    clean(blit_test_dst.pixels,sizeof(blit_test_dst.pixels));
+    int rc=blit_execute(blit_test_dst.pixels,160,120,160*4,
+                        blit_test_src,100,75,100*4,bg);
+    if (rc) { v3d_log("[V3D] FAIL blit job rc=%d\n",rc); return rc; }
+    volatile uint32_t *out=blit_test_dst.pixels;
+    unsigned bad=0;
+    for (unsigned y=0;y<120u;++y) for (unsigned x=0;x<160u;++x) {
+        unsigned sx=(x*5u)/8u, sy=(y*5u)/8u;
+        uint32_t want=blit_test_src[sy*100u+sx];
+        if (out[y*160u+x]!=want) ++bad;
+    }
+    for (unsigned i=0;i<sizeof(blit_test_dst.guard)/sizeof(blit_test_dst.guard[0]);++i)
+        if (blit_test_dst.guard[i]!=GUARD) ++bad;
+    v3d_log("[V3D] blit 100x75->160x120 sample=%08x bad=%u us=%u\n",
+            out[(60u*160u)+80u],bad,time_us()-start);
+    return bad?-10:0;
+}
 static int triangle_selftest(uint32_t color) {
     const uint32_t bg=0xff101010u;
     uint32_t start=time_us();
@@ -430,6 +563,13 @@ static int probe_device(void) {
     batch_ready=!rc;
     set_ready(!failed);
     v3d_log("[V3D] %s (rc=%d)\n",rc?"FAIL batch; batch disabled":"PASS batch 128/256; runtime enabled",rc);
+    int brc=batch_ready?blit_selftest():-1;
+#ifdef V3D_DIAG_SINGLE_CORE
+    blit_ready=!brc;
+#else
+    __atomic_store_n(&blit_ready,!brc,__ATOMIC_RELEASE);
+#endif
+    v3d_log("[V3D] %s (rc=%d)\n",brc?"FAIL TMU blit; CPU presentation retained":"PASS V3D TMU scale blit 100x75 to 160x120",brc);
     return failed ? -5 : 0;
 }
 

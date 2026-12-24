@@ -126,9 +126,9 @@ V3D := ports/pi/v3d
 .PHONY: check-pi-v3d
 check-pi-v3d: $(B)/pi-v3d.o $(B)/v3d-packet-test
 	$(B)/v3d-packet-test
-$(B)/pi-v3d.o: $(V3D)/v3d.c $(V3D)/v3d.h $(V3D)/v3d_cl.h $(V3D)/v3d_draw.h | $(B)
+$(B)/pi-v3d.o: $(V3D)/v3d.c $(V3D)/v3d.h $(V3D)/v3d_cl.h $(V3D)/v3d_draw.h $(V3D)/v3d_blit.h | $(B)
 	$(CC_ARM) $(CFLAGS) -c $< -o $@
-$(B)/v3d-packet-test: $(V3D)/packet-test.c $(V3D)/v3d_cl.h $(V3D)/v3d_draw.h | $(B)
+$(B)/v3d-packet-test: $(V3D)/packet-test.c $(V3D)/v3d_cl.h $(V3D)/v3d_draw.h $(V3D)/v3d_blit.h | $(B)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror $< -o $@
 
 .PHONY: cache-test
@@ -506,6 +506,6 @@ $(B)/app-vpkg2.elf: $(B)/app-vibepkg.o $(B)/crt-arm64.o $(B)/libvibe.a $(B)/mono
 
 # Full-HD Pi desktop; same ABI as QEMU.
 $(B)/app-desktop-pi.o: VibeDesktopKDE/desktop.c $(wildcard VibeDesktopKDE/*.h) $(wildcard sdk/include/vibe/*.h) $(wildcard $(P)/abi/*.h) | $(B)
-	$(CC_ARM) $(SDK_CFLAGS) -DVM_PI_DESKTOP -DSCREEN_WIDTH=1920 -DSCREEN_HEIGHT=1080 -c $< -o $@
+	$(CC_ARM) $(SDK_CFLAGS) -DVM_PI_DESKTOP -c $< -o $@
 $(B)/app-desktop-pi.elf: $(B)/app-desktop-pi.o $(B)/crt-arm64.o $(B)/libvibe.a $(B)/libvibeui.a VibeDesktopKDE/desktop.ld
 	$(LD_ARM) -nostdlib -T VibeDesktopKDE/desktop.ld -z max-page-size=4096 $(filter %.o %.a,$^) -o $@

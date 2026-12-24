@@ -224,7 +224,7 @@ static void usb_mouse_received(unsigned actual) {
     if(actual<3 || actual>(unsigned)usb_state.mouse_mps) return;
     invalidate_data_cache_range((uintptr_t)mouse_dma_buffer, actual);
     uint8_t report[MOUSE_NORMALIZED_SIZE];
-    unsigned n=usb_mouse_normalize(mouse_dma_buffer,actual,mouse_boot_protocol,report);
+    unsigned n=usb_mouse_normalize_layout(mouse_dma_buffer,actual,&usb_state.mouse_layout,report);
     if(n){
         mouse_wire_length=actual;
         mouse_ring_push(report,n);
@@ -342,6 +342,7 @@ static void usb_hid_refresh_channel(int mouse) {
             usb_state.mouse_ep = dev->mouse.number;
             usb_state.mouse_mps = dev->mouse.max_packet_size;
             mouse_boot_protocol = dev->mouse_boot_protocol;
+            usb_state.mouse_layout = dev->mouse_layout;
             mouse_low_speed = dev->speed == USB_SPEED_LOW;
             usb_state.mouse_interval = dev->mouse.interval;
             mouse_route = route;

@@ -6,6 +6,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ${HOST_CC:-cc} -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -fno-builtin ${SANITIZE_FLAGS:-} -I"$root/sdk/include" -I"$root/native/services-qemu" "$here/test-desktop.c" -o "$tmp/test-desktop"
 "$tmp/test-desktop" "$here/desktop.elf" "${1:-$tmp/preview.ppm}" "${2:-$tmp/terminal.ppm}"
+${HOST_CC:-cc} -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -fno-builtin ${SANITIZE_FLAGS:-} -I"$root/sdk/include" -I"$root/native/services-qemu" -I"$here" "$here/test-desktop-resolutions.c" -o "$tmp/test-desktop-resolutions"
+"$tmp/test-desktop-resolutions"
 
 ${HOST_CC:-cc} -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-misleading-indentation -fno-builtin ${SANITIZE_FLAGS:-} -I"$root/native/services-qemu" "$here/test-gpu.c" -o "$tmp/test-gpu"
 "$tmp/test-gpu"
