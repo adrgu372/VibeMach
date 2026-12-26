@@ -7,8 +7,9 @@
 #define VN_SOCKETS 16u
 #define VN_PACKETS 4u
 #define VN_ARP 4u
-#define VN_TCP_SOCKETS 16u
-#define VN_TCP_RX 4096u
+#define VN_TCP_SOCKETS 64u
+#define VN_TCP_RX 16384u
+_Static_assert(VN_TCP_RX<=65535u && (VN_TCP_RX&(VN_TCP_RX-1u))==0, "TCP window must fit wire field and ring");
 struct vn_tcp {uint32_t generation,address,una,next,rcv;unsigned parent,accepted;uint64_t retry_at,deadline,idle;unsigned owner,state,pending,sent,attempts,ack_pending,eof,head,count,txlen,peer_window;uint16_t local,remote,mss;int error;uint8_t rx[VN_TCP_RX],tx[VM_TCP_IO_MAX];};
 struct vn_socket {unsigned owner,port;uint32_t generation;unsigned head,count;struct vm_udp_packet packets[VN_PACKETS];};
 struct vn_neighbor {uint32_t ip;uint8_t mac[6];uint8_t valid,pending;};
@@ -40,7 +41,12 @@ static inline int64_t vn_bind(struct vn_net *n,unsigned owner,unsigned port){if(
 static inline int vn_close(struct vn_net *n,unsigned owner,uint64_t handle){struct vn_socket *s=vn_socket(n,owner,handle);if(!s)return -9;s->owner=s->port=s->head=s->count=0;return 0;}
 static inline void vn_udp_close_owner(struct vn_net *n,unsigned owner){for(unsigned i=0;i<VN_SOCKETS;i++)if(n->sockets[i].owner==owner+1)n->sockets[i].owner=n->sockets[i].port=n->sockets[i].head=n->sockets[i].count=0;}
 static inline void vn_ip_header(struct vn_net *n,uint8_t *ip,uint32_t dest,unsigned proto,unsigned len){for(unsigned i=0;i<20;i++)ip[i]=0;ip[0]=0x45;vn_w16(ip+2,(uint16_t)(20+len));vn_w16(ip+4,++n->ipid);vn_w16(ip+6,0x4000);ip[8]=64;ip[9]=(uint8_t)proto;vn_w32(ip+12,n->info.address);vn_w32(ip+16,dest);vn_w16(ip+10,vn_checksum(vn_sum(0,ip,20)));}
-static inline int vn_udp_send(struct vn_net *n,unsigned owner,uint64_t handle,const struct vm_udp_packet *p){struct vn_socket *s=vn_socket(n,owner,handle);if(!s)return -9;if(p->length>VM_UDP_MAX||!p->port)return -22;uint8_t frame[VN_FRAME],mac[6];int r=vn_route(n,p->address,mac);if(r)return r;vn_eth(n,frame,mac,0x800);vn_ip_header(n,frame+14,p->address,17,8+p->length);uint8_t *udp=frame+34;vn_w16(udp,(uint16_t)s->port);vn_w16(udp+2,p->port);vn_w16(udp+4,(uint16_t)(8+p->length));vn_w16(udp+6,0);vn_copy(udp+8,p->bytes,p->length);uint16_t sum=vn_checksum(vn_sum(vn_pseudo(n->info.address,p->address,17,8+p->length),udp,8+p->length));vn_w16(udp+6,sum?sum:0xffff);r=vn_emit(n,frame,42+p->length);return r?r:p->length;}
+static unsigned vm_dns_bridge_port;
+static inline int vn_udp_send(struct vn_net *n,unsigned owner,uint64_t handle,const struct vm_udp_packet *p){struct vn_socket *s=vn_socket(n,owner,handle);if(!s)return -9;if(p->length>VM_UDP_MAX||!p->port)return -22;uint32_t dst=p->address;uint16_t dest_port=p->port;
+ if(vm_dns_bridge_port && dst==VM_IPV4(10,0,2,3) && dest_port==53){
+     dst=VM_IPV4(10,0,2,2);dest_port=(uint16_t)vm_dns_bridge_port;
+ }
+ uint8_t frame[VN_FRAME],mac[6];int r=vn_route(n,dst,mac);if(r)return r;vn_eth(n,frame,mac,0x800);vn_ip_header(n,frame+14,dst,17,8+p->length);uint8_t *udp=frame+34;vn_w16(udp,(uint16_t)s->port);vn_w16(udp+2,dest_port);vn_w16(udp+4,(uint16_t)(8+p->length));vn_w16(udp+6,0);vn_copy(udp+8,p->bytes,p->length);uint16_t sum=vn_checksum(vn_sum(vn_pseudo(n->info.address,dst,17,8+p->length),udp,8+p->length));vn_w16(udp+6,sum?sum:0xffff);r=vn_emit(n,frame,42+p->length);return r?r:p->length;}
 static inline int vn_udp_recv(struct vn_net *n,unsigned owner,uint64_t handle,struct vm_udp_packet *p){struct vn_socket *s=vn_socket(n,owner,handle);if(!s)return -9;if(!s->count)return -11;*p=s->packets[s->head];s->head=(s->head+1)%VN_PACKETS;s->count--;return p->length;}
 #include "tcp.h"
 #include "dhcp.h"
@@ -56,7 +62,10 @@ static inline int vn_receive(struct vn_net *n,const uint8_t *f,unsigned length){
  if(ip[9]==17&&size>=8&&vn_u16(payload)==67&&vn_u16(payload+2)==68){if(vd_receive(n,src,dst,payload,size))goto drop;n->rx++;return 0;}
  if(!n->info.address||dst!=n->info.address)goto drop;
  if(ip[9]==17){if(size<8||vn_u16(payload+4)!=size||size-8>VM_UDP_MAX||!vn_u16(payload)||!vn_u16(payload+2))goto drop;if(vn_u16(payload+6)&&vn_checksum(vn_sum(vn_pseudo(src,n->info.address,17,size),payload,size)))goto drop;
-  unsigned port=vn_u16(payload+2);for(unsigned i=0;i<VN_SOCKETS;i++){struct vn_socket *s=&n->sockets[i];if(s->owner&&s->port==port){if(s->count==VN_PACKETS)goto drop;struct vm_udp_packet *p=&s->packets[(s->head+s->count)%VN_PACKETS];*p=(struct vm_udp_packet){.address=src,.port=vn_u16(payload),.length=(uint16_t)(size-8)};vn_copy(p->bytes,payload+8,p->length);s->count++;n->rx++;return 0;}}goto drop;}
+  unsigned port=vn_u16(payload+2);for(unsigned i=0;i<VN_SOCKETS;i++){struct vn_socket *s=&n->sockets[i];if(s->owner&&s->port==port){if(s->count==VN_PACKETS)goto drop;struct vm_udp_packet *p=&s->packets[(s->head+s->count)%VN_PACKETS];*p=(struct vm_udp_packet){.address=src,.port=vn_u16(payload),.length=(uint16_t)(size-8)};if(vm_dns_bridge_port && src==VM_IPV4(10,0,2,2) && p->port==vm_dns_bridge_port){
+      p->address=VM_IPV4(10,0,2,3);p->port=53;
+  }
+  vn_copy(p->bytes,payload+8,p->length);s->count++;n->rx++;return 0;}}goto drop;}
  if(ip[9]==6){int r=vt_receive(n,src,payload,size);if(r)goto drop;n->rx++;return 0;}
  if(ip[9]==1){if(size<8||payload[0]!=8||payload[1]||vn_checksum(vn_sum(0,payload,size)))goto drop;uint8_t reply[VN_FRAME];vn_eth(n,reply,f+6,0x800);vn_ip_header(n,reply+14,src,1,size);vn_copy(reply+34,payload,size);reply[34]=0;vn_w16(reply+36,0);vn_w16(reply+36,vn_checksum(vn_sum(0,reply+34,size)));n->rx++;return vn_emit(n,reply,34+size);}
  drop:n->dropped++;return -22;

@@ -80,18 +80,14 @@ static inline int nf_io(struct nf_socket *f,struct vn_net *n,uint8_t *buf,unsign
         if(direction==VM_SOCK_SEND&&f->write_closed)return -32;
         if(f->mode!=NF_CONNECTED)return -107;
         if(has_peer&&direction==VM_SOCK_SEND)return -106;
-        if( len>VM_TCP_IO_MAX)len=VM_TCP_IO_MAX;
         struct vn_tcp *s=vt_socket(n,f->owner,f->handle);if(!s)return -100;
-        if(peer&&direction==VM_SOCK_RECV)*peer=f->peer;
-        if(direction==VM_SOCK_RECV&&(flags&VM_MSG_PEEK)){
-            if(s->state==VT_ERROR)return s->error;
-            if(!len)return 0;
-            if(!s->count)return s->eof?0:-11;
-            if(len>s->count)len=s->count;
-            for(unsigned j=0;j<len;j++)buf[j]=s->rx[(s->head+j)%VN_TCP_RX];
-            return (int)len;
+        if(direction==VM_SOCK_SEND){
+            if(len>VM_TCP_IO_MAX)len=VM_TCP_IO_MAX;
+            return vt_write(n,f->owner,f->handle,buf,len);
         }
-        return direction==VM_SOCK_SEND?vt_write(n,f->owner,f->handle,buf,len):vt_read(n,f->owner,f->handle,buf,len);
+        if(len>VM_SOCKET_IO_MAX)len=VM_SOCKET_IO_MAX;
+        if(peer)*peer=f->peer;
+        return vt_recv_buffered(s,buf,len,!!(flags&VM_MSG_PEEK));
     }
     if(direction==VM_SOCK_SEND&&f->write_closed)return -32;
     if(direction==VM_SOCK_RECV&&f->read_closed)return 0;

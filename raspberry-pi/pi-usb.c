@@ -1,5 +1,5 @@
 #include "pi-usb.h"
-#include "pi-display.h"
+#include "vibebios/pi-drivers.h"
 #include "vm-pi-driver.h"
 #include <linux/input-event-codes.h>
 #include "input.h"
@@ -132,7 +132,7 @@ static void keyboard_report(const uint8_t report[8], struct vi_events *graphical
             if (key >= 79 && key <= 82) {
                 if (write_index - read_index <= CONSOLE_QUEUE - 3) {
                     enqueue_console(27);
-                    enqueue_console(pi_display_console_cursor_keys() ? 'O' : '[');
+                    enqueue_console(vb_pi_display.console_cursor_keys() ? 'O' : '[');
                     enqueue_console("CDBA"[key - 79]);
                 }
             } else if(seq){while(*seq)enqueue_console(*seq++);}

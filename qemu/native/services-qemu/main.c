@@ -7,22 +7,23 @@
 #include "vfs.h"
 #include "services.h"
 #include "storage.h"
-#include "virtio.h"
+#include "abi/audio_calls.h"
 #include "virtio-rng.h"
-#include "virtio-net.h"
-#include "virtio-gpu.h"
-#include "virtio-input.h"
-#include "virtio-sound.h"
+#include "net.h"
+#include "gpu-wire.h"
+#include "input.h"
+#ifndef VM_TARGET_PI
+#include "vibebios/io.h"
+#endif
+#ifndef VM_TARGET_PI
+#include "vibebios/drivers.h"
+#endif
 #include "launch.h"
 #include "qemu-platform.h"
 #ifdef VM_TARGET_PI
 #include "pi-platform.h"
-#include "pi-usb.h"
-#include "pi-sd.h"
+#include "vibebios/pi-drivers.h"
 #include "pi-partition.h"
-#include "pi-display.h"
-#include "pi-audio.h"
-#include "cyw43.h"
 #include "pi-net.h"
 #include "fat32-read.h"
 #include "vm-pi-driver.h"
@@ -48,48 +49,12 @@
 #define USER (1ULL<<6)
 #define RO (1ULL<<7)
 #define NG (1ULL<<11)
-#define GICD 0x08000000UL
-#define GICC 0x08010000UL
-#ifndef VM_TARGET_PI
-static uintptr_t rtc_mmio;
-#endif
+#include "vibebios/abi.h"
 #ifdef VM_TARGET_PI
-static uintptr_t uart_mmio = PI_UART_BASE;
+extern const struct vb_ops bios;
 #else
-static uintptr_t uart_mmio = QEMU_UART_BASE;
-#endif
-#define UART uart_mmio
-#define REG(a) (*(volatile uint32_t *)(uintptr_t)(a))
-#ifdef VM_TARGET_PI
-/* BCM2835/2837 hardware RNG. No timestamp/pseudo-random fallback.
- * Access serialized by the native syscall scheduler lock. */
-#define PI_RNG_BASE 0x3f104000UL
-#define PI_RNG_CTRL 0x00
-#define PI_RNG_STATUS 0x04
-#define PI_RNG_DATA 0x08
-#define PI_RNG_ENABLE 1u
-#define PI_RNG_WARMUP 0x40000u
-static uint32_t pi_rng_last;
-static unsigned pi_rng_have,pi_rng_failed;
-static void pi_rng_init(void) {
-    REG(PI_RNG_BASE+PI_RNG_STATUS)=PI_RNG_WARMUP;
-    REG(PI_RNG_BASE+PI_RNG_CTRL)=PI_RNG_ENABLE;
-    asm volatile("dsb sy" ::: "memory");
-}
-static int pi_rng_read(unsigned char *out,unsigned count) {
-    if(!count)return 0;
-    if(pi_rng_failed)return -5;
-    /* The FIFO can hold fewer words than the caller requested. */
-    unsigned words=REG(PI_RNG_BASE+PI_RNG_STATUS)>>24;
-    unsigned done=0;
-    for(unsigned i=0;i<words&&done<count;i++) {
-        uint32_t word=REG(PI_RNG_BASE+PI_RNG_DATA);
-        if(pi_rng_have && word==pi_rng_last){pi_rng_failed=1;return -5;}
-        pi_rng_last=word;pi_rng_have=1;
-        for(unsigned j=0;j<4 && done<count;j++,done++)out[done]=(unsigned char)(word>>(8*j));
-    }
-    return done?(int)done:-11;
-}
+#include "vibebios/platform.h"
+static unsigned rtc_ready;
 #endif
 
 #define TEST_THREADS 20u
@@ -143,7 +108,7 @@ static struct vm_sync syncobj={.owner=-1};
 static struct vm_futex_queue futex_queue;
 static unsigned futex_pins[VM_THREADS];
 static unsigned inherited_boosts, futex_wakeups, futex_timeouts;
-static unsigned core_ipi[VM_CPUS],mutex_blocked,sem_blocked,rights_denied;
+static _Atomic unsigned core_ipi[VM_CPUS]; static unsigned mutex_blocked,sem_blocked,rights_denied;
 static uint64_t roots[VM_PROCS][512] ALIGNED, user_l2[VM_PROCS][512] ALIGNED, user_l3[VM_PROCS][512] ALIGNED;
 /* NM_EXT_BASE..USER_VA_END: extended executable, stack and heap windows.
  * Tables are reserved, but image and heap physical pages are allocated from PMM. */
@@ -222,6 +187,19 @@ _Static_assert(SV_TASKS == VM_PROCS, "port space task count");
 static unsigned phase, regression_ok, spawned, forked, joined, waited, execed, stale_denied, reused, life_cpu_mask;
 static unsigned phase_demand,phase_cow,phase_reclaimed;
 static uint64_t phase_start;
+#ifndef VM_TARGET_PI
+static uint64_t life_last_tick;
+static unsigned life_progress,life_rescues;
+/* Count completed operations, never polling, timer or dispatch events. */
+static int life_timeout(uint64_t tick){
+    unsigned progress=spawned+forked+joined+waited+execed+stale_denied;
+    if(progress!=life_progress){
+        life_progress=progress;
+        life_last_tick=tick;
+    }
+    return tick-life_last_tick>2000 || tick-phase_start>12000;
+}
+#endif
 static uint64_t frequency, epoch, quantum;
 static unsigned online, started, stop, failed, receiver_blocked, sent_cross, boot_claimed;
 static unsigned core_irq[VM_CPUS];
@@ -241,18 +219,18 @@ static struct vk_dma_pool dma_pool;
 static unsigned char dma_pages[VK_DMA_MAX_PAGES * VK_DMA_PAGE_SIZE] ALIGNED;
 static struct vrng entropy;
 #ifndef VM_TARGET_PI
-static struct vnet netdev;
+static void net_receive(const uint8_t *,unsigned);
 #endif
 static struct vn_net network;
 #ifdef VM_TARGET_PI
 static struct pi_net_queue pi_net_tx;
 static uint64_t pi_dhcp_retry;
 #endif
-static struct vg_device graphics;
-static struct vs_device sound;
+
+
 static unsigned desktop_auto;
 #ifdef VM_TARGET_PI
-static uint32_t framebuffer[PI_DISPLAY_MAX_WIDTH * PI_DISPLAY_MAX_HEIGHT] ALIGNED;
+static uint32_t framebuffer[VB_PI_DISPLAY_MAX_WIDTH * VB_PI_DISPLAY_MAX_HEIGHT] ALIGNED;
 enum pi_flip_state { PI_FLIP_IDLE, PI_FLIP_QUEUED, PI_FLIP_COMPLETE };
 static enum pi_flip_state pi_flip;
 static int pi_flip_result;
@@ -262,15 +240,27 @@ static uint32_t framebuffer[VG_WIDTH*VG_HEIGHT] ALIGNED;
 static unsigned display_owner; /* process slot + 1 */
 static unsigned clipboard_length;
 static uint8_t clipboard[VM_CLIPBOARD_MAX];
-static struct vi_device input_devices[2];
-static struct vi_events input_events;
+#ifdef VM_TARGET_PI
+/* Called with scheduler lock held, as with the former in-core console. */
+int vb_pi_console_input_enabled(void){return !display_owner;}
+static void input_clear(void){vb_pi_input.clear();}
+static int input_get(struct vm_input_event *e){return vb_pi_input.get(e);}
+#else
+static void input_clear(void){vb_input.clear();}
+static int input_get(struct vm_input_event *e){return vb_input.get(e);}
+#endif
 extern unsigned char __bss_end[];
 static struct vk_device *block_service;
+#ifndef VM_TARGET_PI
 static unsigned bio_ready, bio_drained, bio_finished;
 static unsigned bio_callback_mask;
+#endif
 static struct vm_waitq fs_waiters;
 static uint64_t fs_pending_close;
-static unsigned fs_active, fs_completed, fs_wait_irqs, fs_wait_sleeps;
+static unsigned fs_active, fs_completed;
+#ifndef VM_TARGET_PI
+static unsigned fs_wait_irqs, fs_wait_sleeps;
+#endif
 static unsigned fs_worker_waiting, fs_concurrent_ticks, adopted_tasks, reaped_orphans;
 #ifdef VM_IO_CANCEL_TEST
 static int cancel_test_thread = -1;
@@ -280,41 +270,34 @@ extern const unsigned char worker_start[],worker_end[],ramfs_start[],ramfs_end[]
 extern void secondary_entry(void);
 extern int native_enter(struct context *);
 #ifndef VM_TARGET_PI
-void *memset(void *dst,int v,size_t n){unsigned char *p=dst;while(n--)*p++=(unsigned char)v;return dst;}
-void *memcpy(void *dst,const void *src,size_t n){unsigned char *p=dst;const unsigned char *q=src;while(n--)*p++=*q++;return dst;}
-#endif
-static void putc(char c){
-#ifdef VM_TARGET_PI
-    /* Cortex-A53 exclusive accesses to RAM are not permitted while
-       translation is disabled (Device attributes). No lock or queue
-       operation must run on this pre-MMU UART path. */
-    uint64_t control;
-    asm volatile("mrs %0,sctlr_el1" : "=r"(control));
-    if(control&1u)pi_display_console_char((unsigned char)c);
-    /* HDMI remains usable even if an unconnected UART TX stalls. */
-    unsigned limit=100000;while((REG(UART+0x18)&(1u<<5))&&--limit){}if(limit)REG(UART)=c;
-#else
-    while(REG(UART+0x18)&(1u<<5)){}REG(UART)=c;
-#endif
+typedef uint64_t ram_word __attribute__((may_alias));
+void *memset(void *dst,int v,size_t n){
+    unsigned char *p=dst;unsigned char byte=(unsigned char)v;
+    while(n&&((uintptr_t)p&7)){*p++=byte;--n;}
+    uint64_t word=UINT64_C(0x0101010101010101)*byte;
+    while(n>=32){ram_word *w=(ram_word*)p;w[0]=word;w[1]=word;w[2]=word;w[3]=word;p+=32;n-=32;}
+    while(n>=8){*(ram_word*)p=word;p+=8;n-=8;}
+    while(n--)*p++=byte;
+    return dst;
 }
+void *memcpy(void *dst,const void *src,size_t n){
+    unsigned char *p=dst;const unsigned char *q=src;
+    if(!(((uintptr_t)p^(uintptr_t)q)&7)){
+        while(n&&((uintptr_t)p&7)){*p++=*q++;--n;}
+        while(n>=32){ram_word *w=(ram_word*)p;const ram_word *r=(const ram_word*)q;
+            w[0]=r[0];w[1]=r[1];w[2]=r[2];w[3]=r[3];p+=32;q+=32;n-=32;}
+        while(n>=8){*(ram_word*)p=*(const ram_word*)q;p+=8;q+=8;n-=8;}
+    }else if(!(((uintptr_t)p|(uintptr_t)q)&3)){
+        while(n>=4){*(vg_word*)p=*(const vg_word*)q;p+=4;q+=4;n-=4;}
+    }
+    while(n--)*p++=*q++;
+    return dst;
+}
+#endif
+static void putc(char c){bios.console_write(c);}
 static void puts(const char *s){while(*s){if(*s=='\n')putc('\r');putc(*s++);}}
-/* Accessed under the scheduler lock, like the USB console queue. */
-static int console_input_ready(void) {
-    if (!(REG(UART + 0x18) & (1u << 4))) return 1;
-#ifdef VM_TARGET_PI
-    return !display_owner && pi_usb_console_pending();
-#else
-    return 0;
-#endif
-}
-
-static int console_input_byte(void) {
-    if (!(REG(UART + 0x18) & (1u << 4))) return (unsigned char)REG(UART);
-#ifdef VM_TARGET_PI
-    if (!display_owner) return pi_usb_getchar();
-#endif
-    return -1;
-}
+static int console_input_ready(void){return bios.console_ready();}
+static int console_input_byte(void){return bios.console_read();}
 
 #ifdef VM_TARGET_PI
 int vibe_errno;
@@ -336,7 +319,7 @@ int vm_pi_log(const char *format, ...) {
 static void hex(uint64_t n){puts("0x");for(int i=60;i>=0;i-=4)putc("0123456789abcdef"[(n>>i)&15]);}
 static void dec(unsigned n){char b[12];unsigned i=0;do{b[i++]=(char)('0'+n%10);n/=10;}while(n);while(i)putc(b[--i]);}
 static uint64_t pa(const void *p){return (uintptr_t)p;}
-static uint64_t now(void){uint64_t t;asm volatile("isb; mrs %0,cntpct_el0":"=r"(t));return t;}
+static uint64_t now(void){return bios.counter();}
 static uint64_t ticks(void){return (now()-epoch)/quantum;}
 #ifdef VM_TARGET_PI
 static uint64_t pi_wall_seconds(void){return pi_wall_seed+(now()-pi_wall_anchor)/frequency;}
@@ -346,7 +329,7 @@ static int pi_data_io(void *context,uint64_t lba,unsigned char *out,const unsign
     uint64_t physical; if(pi_slice_lba(context,lba,&physical))return -22;
     __atomic_store_n(&fs_worker_waiting,1,__ATOMIC_RELEASE);
     vm_unlock(&sched);
-    int rc=in?pi_sd_write_sector(0,physical,in):pi_sd_read_sector(0,physical,out);
+    int rc=in?vb_pi_storage.write(0,physical,in):vb_pi_storage.read(0,physical,out);
     vm_lock(&sched);
     __atomic_store_n(&fs_worker_waiting,0,__ATOMIC_RELEASE);
     return rc;
@@ -354,16 +337,13 @@ static int pi_data_io(void *context,uint64_t lba,unsigned char *out,const unsign
 static int pi_data_read(void *context,uint64_t lba,unsigned char *out){return pi_data_io(context,lba,out,0);}
 static int pi_data_write(void *context,uint64_t lba,const unsigned char *in){return pi_data_io(context,lba,0,in);}
 static int pi_data_flush(void *context){
-    (void)context;vm_unlock(&sched);int rc=pi_sd_flush(0);vm_lock(&sched);return rc;
+    (void)context;vm_unlock(&sched);int rc=vb_pi_storage.flush(0);vm_lock(&sched);return rc;
 }
 #endif
 static void park(void){for(;;)asm volatile("wfe":::"memory");}
-#ifndef VM_TARGET_PI
-static long psci(uint64_t fn,uint64_t a,uint64_t b,uint64_t c){register uint64_t x0 asm("x0")=fn,x1 asm("x1")=a,x2 asm("x2")=b,x3 asm("x3")=c;asm volatile("hvc #0":"+r"(x0),"+r"(x1),"+r"(x2),"+r"(x3)::"memory");return (long)x0;}
-#endif
 static void shutdown(void) {
 #ifndef VM_TARGET_PI
-    psci(0x84000008,0,0,0);
+    bios.power(0);
 #endif
     park();
 }
@@ -379,7 +359,15 @@ void fatal_exception(uint64_t esr,uint64_t far,uint64_t pc){
     __atomic_store_n(&stop,1,__ATOMIC_RELEASE);shutdown();
 }
 static void fail(const char *s){puts("[SMP] FAIL ");puts(s);puts("\n");__atomic_store_n(&stop,1,__ATOMIC_RELEASE);shutdown();}
-static void switch_root(uint64_t root){asm volatile("dsb ishst; msr ttbr0_el1,%0; isb; tlbi vmalle1; dsb ish; isb"::"r"(root):"memory");}
+static void switch_root(uint64_t root){
+#ifdef VM_TARGET_PI
+    asm volatile("dsb ishst; msr ttbr0_el1,%0; isb; tlbi vmalle1; dsb ish; isb"::"r"(root):"memory");
+#else
+    /* ASID 0 is kernel; unique nonzero ASIDs label non-global user pages.
+       Mapping changes and ASID reuse still invalidate on all CPUs. */
+    asm volatile("dsb ishst; msr ttbr0_el1,%0; isb"::"r"(root):"memory");
+#endif
+}
 static void mmu_on(void){
     uint64_t tcr=25ULL|(1ULL<<8)|(1ULL<<10)|(3ULL<<12)|(25ULL<<16)|(1ULL<<23)|(1ULL<<24)|(1ULL<<26)|(3ULL<<28)|(2ULL<<30)|(2ULL<<32);
     uint64_t mair=0xff00,sctlr;
@@ -403,8 +391,8 @@ static void tables(void){
 }
 static uint64_t user_page(const void *p,unsigned perm){uint64_t d=pa(p)|0x707|NG|USER|PXN;if(!(perm&NM_W))d|=RO;if(!(perm&NM_X))d|=UXN;return d;}
 /* Non-global user translations, fixed unique 8-bit ASIDs; kernel mappings global.
- * Retain conservative local full invalidation at dispatch. Live updates use
- * broadcast VAAE1IS (all ASIDs, inner shareable), with break-before-make. */
+ * Live updates use broadcast VAAE1IS (all ASIDs, inner shareable),
+ * with break-before-make; recycled ASIDs are invalidated separately. */
 static uint64_t proc_root(unsigned p){return pa(roots[p])|((uint64_t)(p+1)<<48);}
 static void invalidate_va(uint64_t va){uint64_t operand=va>>12;asm volatile("dsb ishst; tlbi vaae1is,%0; dsb ish; isb"::"r"(operand):"memory");tlbi_count++;}
 static void init_gc_window(unsigned p){
@@ -660,55 +648,19 @@ static int exec_child(unsigned i){
     for(unsigned j=0;j<VP_SLOTS;j++)if(arena[p][j].perm)unmap_slot(p,j);
     invalidate_asid(p);if(load_image(i,p,0,15,0))fail("exec load");execed++;return 0;
 }
-static void gic_dist(void){REG(GICD)=0;REG(GICD)=1;asm volatile("dsb sy":::"memory");}
-static void timer_off(void){asm volatile("msr cntp_ctl_el0,xzr; isb":::"memory");}
-static void platform_irq_cpu(unsigned cpu) {
-    timer_off();
-#ifdef VM_TARGET_PI
-    pi_local_init(cpu);
-#else
-    (void)cpu;
-    REG(GICC)=0;REG(GICD+0x180)=1u<<30;REG(GICD+0x280)=1u<<30;
-    *(volatile uint8_t *)(GICD+0x400+30)=0x80;
-    *(volatile uint8_t *)(GICD+0x400+1)=0x40;
-    REG(GICD+0x100)=1u<<30;REG(GICC+4)=0xff;REG(GICC+8)=0;REG(GICC)=1;
-    asm volatile("dsb sy; isb":::"memory");
-#endif
-}
-static void ipi(unsigned mask) {
-#ifdef VM_TARGET_PI
-    pi_send_ipi(mask);
-#else
-    asm volatile("dsb ishst":::"memory");REG(GICD+0xf00)=(mask<<16)|1;asm volatile("dsb sy":::"memory");
-#endif
-}
-static void timer_on_for(uint64_t interval) {
-    uint64_t enable = 1;
-    asm volatile("msr cntp_tval_el0,%0; msr cntp_ctl_el0,%1; isb"
-                 :: "r"(interval), "r"(enable) : "memory");
-}
+static void timer_off(void){bios.timer_stop();}
+static void platform_irq_cpu(unsigned cpu){bios.irq_cpu(cpu);}
+static void ipi(unsigned mask){bios.ipi(mask);}
+static void timer_on_for(uint64_t interval){bios.timer_arm(interval);}
 static void timer_on(void) { timer_on_for(quantum); }
 #ifndef VM_TARGET_PI
-static void gic_block_enable(const struct vk_device *device) {
-    unsigned id = device->irq;
-    /* Register the discovered SPI, routed to the filesystem worker on CPU 0. */
-    unsigned bank = (id / 32) * 4;
-    unsigned config = GICD + 0xc00 + (id / 16) * 4;
-    unsigned edge = 2u << ((id % 16) * 2);
-    REG(config) = (REG(config) & ~edge) | (device->irq_edge ? edge : 0);
-    *(volatile uint8_t *)(GICD + 0x800 + id) = 1;
-    *(volatile uint8_t *)(GICD + 0x400 + id) = 0x60;
-    REG(GICD + 0x100 + bank) = 1u << (id % 32);
-    vio_barrier();
-}
 
 static int qemu_uart_probe(const struct vk_device *device) {
     return device->mmio == QEMU_UART_BASE ? 0 : -19;
 }
 
 static int qemu_uart_attach(struct vk_device *device) {
-    uart_mmio = (uintptr_t)device->mmio;
-    return 0;
+    return bios_devices.serial_bind(device->mmio);
 }
 
 static const struct vk_driver qemu_uart_driver = {
@@ -721,8 +673,9 @@ static int qemu_rtc_probe(const struct vk_device *device) {
 }
 
 static int qemu_rtc_attach(struct vk_device *device) {
-    rtc_mmio = (uintptr_t)device->mmio;
-    return 0;
+    int rc=bios_devices.rtc_bind(device->mmio);
+    if(!rc)rtc_ready=1;
+    return rc;
 }
 
 static const struct vk_driver qemu_rtc_driver = {
@@ -731,19 +684,19 @@ static const struct vk_driver qemu_rtc_driver = {
 };
 
 static int virtio_block_probe(const struct vk_device *device) {
-    if (__atomic_load_n(&vio_online, __ATOMIC_ACQUIRE)) return -19;
-    return vio_probe((uintptr_t)device->mmio);
+
+    return vb_storage.probe(device->mmio);
 }
 
 static int virtio_block_attach(struct vk_device *device) {
-    int result = vio_init(&disk.cache.dev, &dma_pool, (uintptr_t)device->mmio, device->irq);
-    if (!result) gic_block_enable(device);
+    int result = vb_storage.attach(&disk.cache.dev,device->mmio,device->irq);
+    if (!result) bios_devices.route_irq(device->irq,device->irq_edge);
     return result;
 }
 
 static void virtio_block_shutdown(struct vk_device *device) {
     (void)device;
-    vio_shutdown(&dma_pool);
+    vb_storage.shutdown();
 }
 
 static const struct vk_driver virtio_block_driver = {
@@ -774,38 +727,52 @@ static const struct vk_driver virtio_rng_driver = {
 
 /* QEMU user-mode networking profile: static private IPv4. No physical NIC
  * or DHCP support is implied. Polling is bounded and nonblocking. */
-static int virtio_net_probe(const struct vk_device *device){if(netdev.queue)return -19;return vmmio_probe((uintptr_t)device->mmio,1);}
-static int virtio_net_attach(struct vk_device *device){uint8_t mac[6];int r=vnet_attach(&netdev,&dma_pool,(uintptr_t)device->mmio,mac);if(!r){vn_init(&network,mac,VM_IPV4(10,0,2,15),VM_IPV4(255,255,255,0),VM_IPV4(10,0,2,2),vnet_send,&netdev);puts("[NET] VirtIO Net online; static IPv4 10.0.2.15\n");}return r;}
-static void virtio_net_shutdown(struct vk_device *device){(void)device;if(vnet_shutdown(&netdev,&dma_pool))fail("net shutdown");}
+static void net_receive(const uint8_t *frame,unsigned length){
+    if(frame)vn_receive(&network,frame,length);
+    else network.dropped++;
+}
+static int virtio_net_probe(const struct vk_device *device){return vb_net.probe(device->mmio);}
+static int virtio_net_attach(struct vk_device *device){uint8_t mac[6];int r=vb_net.attach((uintptr_t)device->mmio,mac);if(!r){vn_init(&network,mac,VM_IPV4(10,0,2,15),VM_IPV4(255,255,255,0),VM_IPV4(10,0,2,2),vb_net.send,NULL);puts("[NET] VirtIO Net online; static IPv4 10.0.2.15\n");}return r;}
+static void virtio_net_shutdown(struct vk_device *device){(void)device;if(vb_net.shutdown())fail("net shutdown");}
 static const struct vk_driver virtio_net_driver={.compatible="virtio,mmio",.kind=VK_NETWORK,.probe=virtio_net_probe,.attach=virtio_net_attach,.shutdown=virtio_net_shutdown};
 
-static int virtio_gpu_probe(const struct vk_device *device){if(graphics.dma)return -19;return vmmio_probe((uintptr_t)device->mmio,16);}
-static int virtio_gpu_attach(struct vk_device *device){uint64_t fb=pa(framebuffer);if(fb<board.ram_base||fb>board.ram_base+board.ram_size||VG_BYTES>board.ram_base+board.ram_size-fb)return -22;int r=vg_attach(&graphics,&dma_pool,(uintptr_t)device->mmio,fb);if(!r)puts("[DISPLAY] VirtIO GPU scanout 1920x1080 XRGB8888\n");return r;}
-static void virtio_gpu_shutdown(struct vk_device *device){(void)device;if(vg_shutdown(&graphics,&dma_pool))fail("graphics shutdown");}
+static int virtio_gpu_probe(const struct vk_device *device){return vb_display.probe(device->mmio);}
+static unsigned qemu_width=VG_WIDTH,qemu_height=VG_HEIGHT;
+static int qemu_boot_match(const unsigned char *p,const char *s,size_t n){for(size_t i=0;i<n;i++)if(p[i]!=(unsigned char)s[i])return 0;return 1;}
+static int virtio_gpu_attach(struct vk_device *device){uint64_t fb=pa(framebuffer);if(fb<board.ram_base||fb>board.ram_base+board.ram_size||VG_BYTES>board.ram_base+board.ram_size-fb)return -22;int r=vb_display.attach((uintptr_t)device->mmio,fb,qemu_width,qemu_height);if(!r){puts("[DISPLAY] VirtIO GPU scanout ");dec(qemu_width);putc('x');dec(qemu_height);puts(" XRGB8888\n");}return r;}
+static void virtio_gpu_shutdown(struct vk_device *device){(void)device;if(vb_display.shutdown())fail("graphics shutdown");}
 static const struct vk_driver virtio_gpu_driver={.compatible="virtio,mmio",.kind=VK_GRAPHICS,.probe=virtio_gpu_probe,.attach=virtio_gpu_attach,.shutdown=virtio_gpu_shutdown};
-static int virtio_input_probe(const struct vk_device *device){if(input_devices[0].dma&&input_devices[1].dma)return -19;return vmmio_probe((uintptr_t)device->mmio,18);}
-static int virtio_input_attach(struct vk_device *device){for(unsigned i=0;i<2;i++)if(!input_devices[i].dma){int r=vi_attach(&input_devices[i],&dma_pool,(uintptr_t)device->mmio);if(!r)puts("[INPUT] VirtIO input online\n");return r;}return -28;}
-static void virtio_input_shutdown(struct vk_device *device){for(unsigned i=0;i<2;i++)if(input_devices[i].dma&&input_devices[i].base==device->mmio){if(vi_shutdown(&input_devices[i],&dma_pool))fail("input shutdown");return;}}
-static int sound_probe(const struct vk_device *d){return sound.dma?-19:vmmio_probe((uintptr_t)d->mmio,25);}
-static int sound_attach(struct vk_device *d){int r=vs_attach(&sound,&dma_pool,(uintptr_t)d->mmio);if(!r)puts("[AUDIO] VirtIO Sound 48000 Hz stereo S16LE\n");else {sound.failed=1;puts("[AUDIO] Optional device unavailable\n");}return r;}
-static void sound_shutdown(struct vk_device *d){(void)d;if(vs_shutdown(&sound,&dma_pool))puts("[AUDIO] reset failed\n");}
+static int virtio_input_probe(const struct vk_device *device){return vb_input.probe(device->mmio);}
+static int virtio_input_attach(struct vk_device *device){int r=vb_input.attach(device->mmio);if(!r)puts("[INPUT] VirtIO input online\n");return r;}
+static void virtio_input_shutdown(struct vk_device *device){if(vb_input.shutdown(device->mmio))fail("input shutdown");}
+static int sound_probe(const struct vk_device *d){return vb_audio.probe(d->mmio);}
+static int sound_attach(struct vk_device *d){int r=vb_audio.attach((uintptr_t)d->mmio);if(!r)puts("[AUDIO] VirtIO Sound 48000 Hz stereo S16LE\n");else {puts("[AUDIO] Optional device unavailable\n");}return r;}
+static void sound_shutdown(struct vk_device *d){(void)d;if(vb_audio.shutdown())puts("[AUDIO] reset failed\n");}
 static const struct vk_driver sound_driver={.compatible="virtio,mmio",.kind=VK_AUDIO,.probe=sound_probe,.attach=sound_attach,.shutdown=sound_shutdown};
 static const struct vk_driver virtio_input_driver={.compatible="virtio,mmio",.kind=VK_INPUT,.probe=virtio_input_probe,.attach=virtio_input_attach,.shutdown=virtio_input_shutdown};
 #endif
 static void display_release(unsigned p) {
     if (display_owner != p + 1) return;
     display_owner = 0;
-    input_events.head = input_events.count = 0;
+    input_clear();
 #ifdef VM_TARGET_PI
-    pi_audio_cancel();
+    vb_pi_audio.cancel();
     if (__atomic_load_n(&pi_flip, __ATOMIC_RELAXED) == PI_FLIP_COMPLETE)
         __atomic_store_n(&pi_flip, PI_FLIP_IDLE, __ATOMIC_RELEASE);
 #endif
 }
-static void display_poll(void){vs_poll(&sound);vg_service(&graphics);for(unsigned i=0;i<2;i++)vi_poll(&input_devices[i],&input_events);if(!display_owner)input_events.head=input_events.count=0;}
+static void display_poll(void){
+
+#ifndef VM_TARGET_PI
+    vb_audio.poll();
+    vb_display.service();
+    vb_input.poll();
+#endif
+    if(!display_owner)input_clear();
+}
 static int net_random(unsigned char *dst,unsigned count){
 #ifdef VM_TARGET_PI
-    unsigned done=0;for(unsigned tries=0;tries<8&&done<count;tries++){int n=pi_rng_read(dst+done,count-done);if(n>0)done+=(unsigned)n;else if(n!=-11)return n;}
+    unsigned done=0;for(unsigned tries=0;tries<8&&done<count;tries++){int n=vb_pi_entropy.read(dst+done,count-done);if(n>0)done+=(unsigned)n;else if(n!=-11)return n;}
     return done==count?(int)done:-11;
 #else
     return vrng_nonblock(&entropy,dst,count);
@@ -815,12 +782,12 @@ static int net_online(void){
 #ifdef VM_TARGET_PI
     return network.send!=0;
 #else
-    return netdev.queue&&!netdev.failed;
+    return vb_net.online();
 #endif
 }
 static int net_device_poll(void){
 #ifndef VM_TARGET_PI
-    vnet_poll(&netdev,&network);return netdev.failed?-5:0;
+    return vb_net.poll(net_receive);
 #else
     return 0;
 #endif
@@ -879,25 +846,51 @@ static void platform_init(uintptr_t dtb) {
     if (dtb >= ram_end || view.total_size > ram_end - dtb ||
         (uintptr_t)__bss_end > ram_end) fail("DTB RAM bounds");
 
-    #ifndef VM_TARGET_PI
+#ifndef VM_TARGET_PI
     struct fdt_cursor desktop_cursor={.view=&view};struct fdt_event desktop_event;int chosen=0;
-    while(fdt_next(&desktop_cursor,&desktop_event)>0){if(desktop_event.depth!=1)continue;if(desktop_event.type==FDT_NODE)chosen=fdt_eq(desktop_event.name,"chosen");if(chosen&&desktop_event.type==FDT_PROPERTY&&fdt_eq(desktop_event.name,"bootargs")&&desktop_event.length==sizeof("vibemach.desktop=1")&&fdt_strlen(desktop_event.data,desktop_event.length)==desktop_event.length-1&&fdt_eq((const char*)desktop_event.data,"vibemach.desktop=1"))desktop_auto=1;}
+    while(fdt_next(&desktop_cursor,&desktop_event)>0){
+        if(desktop_event.depth!=1)continue;
+        if(desktop_event.type==FDT_NODE)chosen=fdt_eq(desktop_event.name,"chosen");
+        if(!chosen||desktop_event.type!=FDT_PROPERTY||!fdt_eq(desktop_event.name,"bootargs"))continue;
+        /* Boot options are independent tokens, not the entire command line. */
+        size_t len=fdt_strlen(desktop_event.data,desktop_event.length);
+        if(len==desktop_event.length)continue;
+        for(size_t i=0;i<len;){
+            while(i<len&&desktop_event.data[i]==' ')i++;
+            size_t begin=i;while(i<len&&desktop_event.data[i]!=' ')i++;
+            size_t n=i-begin;const unsigned char *opt=desktop_event.data+begin;
+            if(n==sizeof("vibemach.desktop=1")-1&&qemu_boot_match(opt,"vibemach.desktop=1",n))desktop_auto=1;
+            if(n==sizeof("vibemach.webrelay=1")-1 && qemu_boot_match(opt,"vibemach.webrelay=1",n))vm_web_relay=1;
+            const unsigned prefix=sizeof("vibemach.dnsport=")-1;
+            if(n>prefix && n<=prefix+5 && qemu_boot_match(opt,"vibemach.dnsport=",prefix)){
+                unsigned port=0;
+                for(unsigned j=prefix;j<n;j++){
+                    if(opt[j]<'0'||opt[j]>'9'){port=0;break;}
+                    port=port*10+opt[j]-'0';
+                }
+                if(port>=1024 && port<=65535)vm_dns_bridge_port=port;
+            }
+            if(n==sizeof("vibemach.display=720p")-1&&qemu_boot_match(opt,"vibemach.display=720p",n)){qemu_width=1280;qemu_height=720;}
+            if(n==sizeof("vibemach.display=768p")-1&&qemu_boot_match(opt,"vibemach.display=768p",n)){qemu_width=1024;qemu_height=768;}
+            if(n==sizeof("vibemach.display=1080p")-1&&qemu_boot_match(opt,"vibemach.display=1080p",n)){qemu_width=1920;qemu_height=1080;}
+        }
+    }
 #endif
     physical_memory_init(dtb, view.total_size);
     if (vk_dma_init(&dma_pool, dma_pages, (uintptr_t)dma_pages, sizeof(dma_pages)))
         fail("DMA pool initialization");
 #ifdef VM_TARGET_PI
     storage_probe_status = -19;
-    pi_rng_init();
+    vb_pi_entropy.init();
     puts("[PI] PASS Device Tree memory and PL011; RAM MiB=");
     dec((unsigned)(board.ram_size >> 20));
     puts("\n");
-    if (!pi_sd_init()) {
+    if (!vb_pi_storage.init()) {
         boot_volume.cache.dev = (struct blockdev){
-            .sectors = pi_sd_sectors(), .read_sector = pi_sd_read_sector
+            .sectors = vb_pi_storage.sectors(), .read_sector = vb_pi_storage.read
         };
         unsigned char mbr[512];
-        if (!pi_sd_read_sector(0,0,mbr) && !pi_data_slice(mbr,pi_sd_sectors(),&pi_data)) {
+        if (!vb_pi_storage.read(0,0,mbr) && !pi_data_slice(mbr,vb_pi_storage.sectors(),&pi_data)) {
             disk.cache.dev=(struct blockdev){.sectors=pi_data.count,.read_sector=pi_data_read,.ctx=&pi_data,
                 .write_sector=pi_data_write,.flush=pi_data_flush};
             storage_probe_status=0;
@@ -906,8 +899,8 @@ static void platform_init(uintptr_t dtb) {
     }
     /* Preserve the working firmware-selected scanout at startup.
        Logical desktop remains 1920x1080; forced scanout is explicit. */
-    if (pi_display_open(ram_end,pi_boot_option(&view,"vibemach.display=1080p"))) puts("[PI-DISPLAY] firmware scanout unavailable\n");
-    else {pi_display_console_service(1);pi_console_usable=1;}
+    if (vb_pi_display.open(ram_end,pi_boot_option(&view,"vibemach.display=1080p"))) puts("[PI-DISPLAY] firmware scanout unavailable\n");
+    else {vb_pi_display.console_service(1);pi_console_usable=1;}
     /* Raw hardware probes can never run during boot / SMP bring-up.
        They are individually opt-in and wait for first visible frame. */
     pi_audio_requested=pi_boot_option(&view,"vibemach.audio=on");
@@ -947,41 +940,21 @@ static void platform_init(uintptr_t dtb) {
 #endif
 }
 
-static int irq_ack(void) {
-#ifdef VM_TARGET_PI
-    uint64_t mpidr;
-    asm volatile("mrs %0,mpidr_el1" : "=r"(mpidr));
-    unsigned cpu = (unsigned)mpidr & 3u;
-    unsigned pending = pi_local_pending(cpu);
-    if (pending & PI_TIMER_NS_IRQ) {
-        timer_off();
-        return 30;
-    }
-    if (pending & PI_MAILBOX_ZERO_IRQ) {
-        pi_ack_ipi(cpu);
-        return 1;
-    }
-    if (cpu == 0 && pi_usb_irq()) return PI_USB_IRQ;
-    return 1023;
-#else
-    uint32_t token = REG(GICC + 0xc);
-    unsigned id = token & 1023;
-    if (id == 30) timer_off();
-    if (__atomic_load_n(&vio_online, __ATOMIC_ACQUIRE) && id == vio_irq_id())
-        vio_service(1);
-    if (id < 1020) {
-        REG(GICC + 0x10) = token;
-        vio_barrier();
-    }
-    return (int)id;
+static int irq_ack(void){
+    uint64_t token=0;
+    int event=bios.claim(&token);
+#ifndef VM_TARGET_PI
+    if(vb_storage.online() && event==(int)vb_storage.irq())vb_storage.service(1);
 #endif
+    bios.complete(token);
+    return event;
 }
 
 /* WFI can wake on a pending IRQ with PSTATE.I set. IRQ delivery stays
  * masked until the ordinary dispatch bridge restores an EL0 context. */
 static int sleep_until_irq(uint64_t interval) {
     timer_on_for(interval);
-    asm volatile("wfi" ::: "memory");
+    bios.idle();
     int id = irq_ack();
     timer_off();
     return id;
@@ -1003,7 +976,7 @@ void sleep_ms(uint32_t ms) {
         sleep_until_irq(next < quantum ? next : quantum);
         if (pi_wifi_busy && !usb_yielding) {
             usb_yielding = 1;
-            pi_usb_service();
+            vb_pi_input.service();
             usb_yielding = 0;
         }
     }
@@ -1012,8 +985,9 @@ void sleep_ms(uint32_t ms) {
 
 /* The filesystem worker runs on the target CPU of the VirtIO SPI. No
  * filesystem or scheduler spinlock is held while a storage BIO is pending. */
+#ifndef VM_TARGET_PI
 static int fs_block_wait(bio_id id, unsigned char *out) {
-    int result = vio_reap(0, id, out);
+    int result = disk.cache.dev.async->reap(0, id, out);
     if (result != -11) return result;
     unsigned in_worker = fs_active;
     __atomic_store_n(&fs_worker_waiting, 1, __ATOMIC_RELEASE);
@@ -1022,11 +996,11 @@ static int fs_block_wait(bio_id id, unsigned char *out) {
         int irq = sleep_until_irq(quantum);
         if (in_worker) {
             fs_wait_sleeps++;
-            if (irq == (int)vio_irq_id()) fs_wait_irqs++;
+            if (irq == (int)vb_storage.irq()) fs_wait_irqs++;
         }
         /* Tick wakeups also enforce the queue deadline. */
-        vio_service(0);
-        result = vio_reap(0, id, out);
+        vb_storage.service(0);
+        result = disk.cache.dev.async->reap(0, id, out);
     } while (result == -11);
     vm_lock(&sched);
     __atomic_store_n(&fs_worker_waiting, 0, __ATOMIC_RELEASE);
@@ -1038,8 +1012,8 @@ static int fs_block_wait(bio_id id, unsigned char *out) {
 static const unsigned char bio_test_mark[] = "VIBEMACH-BIO-v1";
 static void bio_test_check_disk(void) {
     unsigned char sector[BLOCK_SECTOR_SIZE];
-    if (storage_probe_status || !vio_writable || vio_sectors != BIO_TEST_SECTORS ||
-        vio_sync(BIO_READ, 0, sector, 0)) fail("BIO raw fixture");
+    if (storage_probe_status || !disk.cache.dev.write_sector || disk.cache.dev.sectors != BIO_TEST_SECTORS ||
+        vb_sync(BIO_READ, 0, sector, 0)) fail("BIO raw fixture");
     for (unsigned i = 0; i < sizeof(bio_test_mark); i++)
         if (sector[i] != bio_test_mark[i]) fail("BIO raw fixture marker");
 }
@@ -1048,18 +1022,18 @@ static void bio_test_finish(void) {
     unsigned char data[BLOCK_SECTOR_SIZE];
     bio_id id;
     struct bio bio = { .op = BIO_READ, .sector = 16 };
-    if (vio_sync(BIO_READ, bio.sector, data, 0) != -5) fail("BIO injected EIO");
-    if (vio_sync(BIO_READ, 0, data, 0)) fail("BIO recovery after request error");
+    if (vb_sync(BIO_READ, bio.sector, data, 0) != -5) fail("BIO injected EIO");
+    if (vb_sync(BIO_READ, 0, data, 0)) fail("BIO recovery after request error");
     bio.sector = 0;
-    if (vio_submit(0, &bio, &id) || vio_abandon(0, id) ||
-        vio_reap(0, id, data) != -2) fail("BIO abandoned request");
+    if (disk.cache.dev.async->submit(0, &bio, &id) || disk.cache.dev.async->abandon(0, id) ||
+        disk.cache.dev.async->reap(0, id, data) != -2) fail("BIO abandoned request");
     uint64_t deadline = now() + frequency;
-    while (vio_inflight) {
+    while (vb_storage.pending()) {
         irq_ack();
-        vio_service(0);
+        vb_storage.service(0);
         if (now() >= deadline) fail("BIO abandoned DMA drain");
     }
-    if (vio_reap(0, id, data) != -2 || vio_sync(BIO_FLUSH, 0, 0, 0))
+    if (disk.cache.dev.async->reap(0, id, data) != -2 || vb_sync(BIO_FLUSH, 0, 0, 0))
         fail("BIO abandon retirement");
     puts("[BIO] PASS injected EIO, follow-up read, abandoned DMA, flush\n");
 }
@@ -1070,10 +1044,10 @@ static void bio_test_timeout(void) {
     unsigned char data[BLOCK_SECTOR_SIZE];
     struct bio bio = { .op = BIO_READ, .sector = 0 };
     bio_id rejected;
-    vio_test_defer_notify = 1;
+    vb_defer(1);
     vm_lock(&sched);
-    if (vio_sync(BIO_READ, 0, data, 0) != -110 ||
-        vio_submit(0, &bio, &rejected) != -5) fail("BIO timeout fence");
+    if (vb_sync(BIO_READ, 0, data, 0) != -110 ||
+        disk.cache.dev.async->submit(0, &bio, &rejected) != -5) fail("BIO timeout fence");
     if (!fs_concurrent_ticks) fail("BIO starvation during I/O");
     puts("[BIO] PASS timeout, fenced transport, concurrent timer preemptions=");
     dec(fs_concurrent_ticks);
@@ -1114,8 +1088,8 @@ static void bio_smp_test(unsigned cpu) {
             if (now() >= deadline) fail("BIO SMP submit deadline");
             asm volatile("yield");
         }
-        bio_id extra[VIO_SLOTS], rejected;
-        unsigned extra_count = VIO_SLOTS - 2 * cpu_count;
+        bio_id extra[VB_SLOTS], rejected;
+        unsigned extra_count = VB_SLOTS - 2 * cpu_count;
         for (unsigned j = 0; j < extra_count; j++)
             if (async->submit(0, &bio, &extra[j])) fail("BIO extra submit");
         if (async->submit(0, &bio, &rejected) != -11) fail("BIO queue backpressure");
@@ -1128,11 +1102,11 @@ static void bio_smp_test(unsigned cpu) {
         for (;;) {
             if (now() >= deadline) fail("BIO IRQ completion deadline");
             irq_ack();
-            vio_notify();
+            vb_storage.notify();
             /* CPU 0 is the only consumer of used entries in this test. */
-            if (!vio_inflight && bio_callback_mask == present_cpus) break;
+            if (!vb_storage.pending() && bio_callback_mask == present_cpus) break;
         }
-        if (!vio_interrupts) fail("BIO IRQ was not delivered");
+        if (!vb_storage.interrupts()) fail("BIO IRQ was not delivered");
         for (unsigned j = 0; j < extra_count; j++)
             if (async->reap(0, extra[j], 0)) fail("BIO extra reap");
         __atomic_store_n(&bio_drained, 1, __ATOMIC_RELEASE);
@@ -1145,7 +1119,7 @@ static void bio_smp_test(unsigned cpu) {
     if (async->reap(0, first, a) || async->reap(0, second, b))
         fail("BIO reap");
 #ifdef VM_BIO_TEST
-    if (vio_sync(BIO_READ, cpu + 1, b, 0)) fail("BIO readback");
+    if (vb_sync(BIO_READ, cpu + 1, b, 0)) fail("BIO readback");
     for (unsigned j = 0; j < BLOCK_SECTOR_SIZE; j++)
         if (sent[j] != b[j]) fail("BIO written data mismatch");
 #else
@@ -1169,6 +1143,9 @@ static void bio_smp_test(unsigned cpu) {
 #endif
     }
 }
+#else
+static void bio_smp_test(unsigned cpu){(void)cpu;}
+#endif
 /* Only called while locked. RUNNING contexts are never written by another CPU. */
 static void enqueue(unsigned i){if(vm_ready(&sched,i))fail("run queue invariant");}
 static int64_t pipe_io(unsigned i,uint64_t op,uint64_t a,uint64_t b,uint64_t c);
@@ -1591,8 +1568,13 @@ static int64_t netfd_data(unsigned p,struct nf_socket *f,uint64_t address,uint64
     unsigned allowed=VM_MSG_DONTWAIT|(direction==VM_SOCK_RECV?VM_MSG_PEEK:VM_MSG_NOSIGNAL);
     if(flags&~allowed)return -95;
     if(f->type==2&&direction==VM_SOCK_SEND&&length>VM_UDP_MAX)return -90;
-    unsigned n=(unsigned)length;uint8_t bytes[VM_UDP_MAX];
-    if(n>sizeof(bytes))n=sizeof(bytes);
+    /* Calls are serialized by the scheduler lock. A fixed scratch buffer
+     * avoids growing the 16 KiB per-CPU kernel stacks. UDP/datagram and TCP
+     * sends remain capped at 1200 bytes; only TCP FD reads use 4 KiB. */
+    static uint8_t bytes[VM_SOCKET_IO_MAX];
+    unsigned n=(unsigned)length;
+    unsigned limit=f->type==1&&direction==VM_SOCK_RECV?VM_SOCKET_IO_MAX:VM_UDP_MAX;
+    if(n>limit)n=limit;
     if(n&&user_check(p,address,n,direction==VM_SOCK_RECV))return -14;
     if(direction==VM_SOCK_SEND&&n)user_copy(p,address,bytes,n,0);
     rc=nf_io(f,&network,bytes,n,direction,flags,peer,has_peer,result_flags);
@@ -1861,7 +1843,9 @@ static int64_t netfd_control(unsigned p,unsigned op,uint64_t a,uint64_t b,uint64
         if(op==VM_SYS_NETFD_BIND)return nf_bind(f,&network,peer);
         uint32_t seed[2]={0};
         if(f->type==1&&f->mode==NF_NEW){int z=net_random((unsigned char*)seed,sizeof(seed));if(z!=(int)sizeof(seed))return z<0?z:-11;}
-        return nf_connect(f,&network,peer,seed[0],seed[1]);
+        rc=nf_connect(f,&network,peer,seed[0],seed[1]);
+        if(rc==-24)puts("[NET] TCP table full\n");
+        return rc;
     }
     case VM_SYS_NETFD_LISTEN:return b<=INT32_MAX?nf_listen(f,&network):-22;
     case VM_SYS_NETFD_NAME:
@@ -1909,7 +1893,7 @@ static void fs_clock_stamp(void) {
 #ifdef VM_TARGET_PI
     txn.wall_seconds = (uint32_t)pi_wall_seconds();
 #else
-    txn.wall_seconds = rtc_mmio ? REG(rtc_mmio) : 0;
+    txn.wall_seconds = rtc_ready ? bios_devices.rtc_seconds() : 0;
 #endif
 }
 
@@ -2399,10 +2383,10 @@ static void cancel_slot(unsigned thread, unsigned signal) {
     else if (slot->state != READY && slot->state != IO_WAIT) enqueue(thread);
 #ifdef VM_IO_CANCEL_TEST
     if (cancel_test_thread == (int)thread && fs_current_thread == (int)thread) {
-        vio_lock();
-        vio_test_defer_notify = 0;
-        VREG(0x50) = 0;
-        vio_unlock();
+        vb_resume();
+
+
+
     }
 #endif
 }
@@ -2461,7 +2445,7 @@ static int io_cancel_test_control(unsigned self, uint64_t op, uint64_t handle) {
     if (op != 1 || child < 0) return -22;
     if (cancel_test_thread != child) return 0;
     /* CPU 0 drops the scheduler lock only after publishing the BIO. */
-    return fs_current_thread == child && vio_test_defer_notify;
+    return fs_current_thread == child && vb_deferred();
 }
 #endif
 
@@ -2474,8 +2458,8 @@ static int clock_read(unsigned proc, uint64_t clock, uint64_t dest) {
         if (!pi_wall_seed) return -19;
         value.seconds=pi_wall_seconds(); /* approximate image/EXT4-seeded software clock */
 #else
-        if (!rtc_mmio) return -19;
-        value.seconds = REG(rtc_mmio); /* PL031's Unix second counter. */
+        if (!rtc_ready) return -19;
+        value.seconds = bios_devices.rtc_seconds();
 #endif
     } else return -22;
     if (user_check(proc, dest, sizeof(value), 1)) return -14;
@@ -2523,7 +2507,7 @@ static unsigned pi_cfg_state, pi_cfg_width, pi_cfg_height, pi_cfg_fps;
 static int pi_cfg_result;
 static void pi_display_config_service(void) {
     if (__atomic_load_n(&pi_cfg_state, __ATOMIC_ACQUIRE) != PI_CFG_QUEUED) return;
-    pi_cfg_result = pi_display_configure(pi_cfg_width, pi_cfg_height, pi_cfg_fps);
+    pi_cfg_result = vb_pi_display.configure(pi_cfg_width, pi_cfg_height, pi_cfg_fps);
     __atomic_store_n(&pi_cfg_state, PI_CFG_DONE, __ATOMIC_RELEASE);
 }
 static int64_t display_configure_pi(unsigned proc, uint64_t width, uint64_t height,
@@ -2550,7 +2534,7 @@ static int64_t display_configure_pi(unsigned proc, uint64_t width, uint64_t heig
 }
 static void pi_flip_service(void) {
     if (__atomic_load_n(&pi_flip, __ATOMIC_ACQUIRE) != PI_FLIP_QUEUED) return;
-    int result = pi_display_present(framebuffer);
+    int result = vb_pi_display.present(framebuffer);
     vm_lock(&sched);
     pi_flip_result = result;
     if(!result && !pi_first_frame){
@@ -2570,13 +2554,14 @@ static int64_t display_syscall(unsigned p, unsigned op, uint64_t a) {
         return pi_flip_result;
     }
     struct vm_display_info info;
-    if (op != VM_SYS_DISPLAY_CLOSE && pi_display_info(&info)) return -19;
+    if (op != VM_SYS_DISPLAY_CLOSE && vb_pi_display.info(&info)) return -19;
     int in_flight = state != PI_FLIP_IDLE;
 #else
     display_poll();
-    if (!graphics.ready || graphics.failed) return -19;
-    struct vm_display_info info = {VG_WIDTH, VG_HEIGHT, VG_WIDTH * 4, VM_PIX_XRGB8888};
-    int in_flight = graphics.present_stage || graphics.pending;
+    struct vb_frame graphics;
+    if(vb_display.status(&graphics))return -19;
+    struct vm_display_info info = {graphics.width, graphics.height, graphics.width * 4, VM_PIX_XRGB8888};
+    int in_flight = graphics.busy;
 #endif
     if (op == VM_SYS_DISPLAY_OPEN) {
         if (user_check(p, a, sizeof(info), 1)) return -14;
@@ -2584,15 +2569,15 @@ static int64_t display_syscall(unsigned p, unsigned op, uint64_t a) {
         if (!display_owner) {
             if (in_flight) return -11;
 #ifndef VM_TARGET_PI
-            graphics.present_ack = 0;
-            graphics.dirty = vg_full();
-            graphics.transfer_bytes = graphics.transfer_frames = 0;
+            vb_display.reset();
+
+
 #endif
             memset(framebuffer, 0, (size_t)info.width * info.height * 4);
 #ifdef VM_TARGET_PI
-            pi_display_damage(0,0,info.width,info.height);
+            vb_pi_display.damage(0,0,info.width,info.height);
 #endif
-            input_events.head = input_events.count = 0;
+            input_clear();
             display_owner = p + 1;
         }
         user_copy(p, a, &info, sizeof(info), 1);
@@ -2615,17 +2600,18 @@ static int64_t display_syscall(unsigned p, unsigned op, uint64_t a) {
         }
         return -11;
 #else
-        return vg_present(&graphics);
+        return vb_display.present();
 #endif
     }
     if (op == VM_SYS_INPUT_INFO) {
         if (user_check(p, a, sizeof(struct vm_input_info), 1)) return -14;
-        struct vm_input_info input = {0, input_events.dropped};
 #ifdef VM_TARGET_PI
-        input.devices = pi_usb_inputs();
+        struct vm_input_info input;
+        vb_pi_input.info(&input);
 #else
-        for (unsigned i = 0; i < 2; i++)
-            if (input_devices[i].dma && !input_devices[i].failed) input.devices++;
+        struct vm_input_info input;
+        vb_input.info(&input);
+
 #endif
         user_copy(p, a, &input, sizeof(input), 1);
         return 0;
@@ -2633,7 +2619,7 @@ static int64_t display_syscall(unsigned p, unsigned op, uint64_t a) {
     if (op == VM_SYS_INPUT_READ) {
         if (user_check(p, a, sizeof(struct vm_input_event), 1)) return -14;
         struct vm_input_event event;
-        int result = vi_get(&input_events, &event);
+        int result = input_get(&event);
         if (!result) user_copy(p, a, &event, sizeof(event), 1);
         return result;
     }
@@ -2653,9 +2639,9 @@ static int64_t display_syscall(unsigned p, unsigned op, uint64_t a) {
             user_copy(p, rect.pixels + (uint64_t)y * rect.stride,
                       &framebuffer[(rect.y + y) * info.width + rect.x], rect.width * 4, 0);
 #ifndef VM_TARGET_PI
-        vg_damage(&graphics, (struct vg_rect){rect.x, rect.y, rect.width, rect.height});
+        vb_display.damage(rect.x,rect.y,rect.width,rect.height);
 #else
-        pi_display_damage(rect.x,rect.y,rect.width,rect.height);
+        vb_pi_display.damage(rect.x,rect.y,rect.width,rect.height);
 #endif
         return 0;
     }
@@ -2682,33 +2668,13 @@ static int64_t clipboard_syscall(unsigned proc, unsigned operation, uint64_t add
 }
 
 #ifdef VM_TARGET_PI
-/* Keep firmware, board NVRAM and regulatory CLM together as a matched set.
- * They are linked read-only into the Pi kernel, not fetched via the FAT VFS.
- * Never skip CLM upload or country validation if initialization fails. */
-extern const uint8_t pi_wifi_fw_start[], pi_wifi_fw_end[];
-extern const uint8_t pi_wifi_nvram_start[], pi_wifi_nvram_end[];
-extern const uint8_t pi_wifi_clm_start[], pi_wifi_clm_end[];
-static int pi_wifi_blob(const char *path, uint8_t *output, unsigned capacity) {
-    const uint8_t *start, *end;
-    if (fdt_eq(path, "/boot/wifi/fw.bin")) {
-        start=pi_wifi_fw_start; end=pi_wifi_fw_end;
-    } else if (fdt_eq(path, "/boot/wifi/nvram.txt")) {
-        start=pi_wifi_nvram_start; end=pi_wifi_nvram_end;
-    } else if (fdt_eq(path, "/boot/wifi/clm.bin")) {
-        start=pi_wifi_clm_start; end=pi_wifi_clm_end;
-    } else return -2;
-    uintptr_t length=(uintptr_t)end-(uintptr_t)start;
-    if (!length || length>capacity) return -27;
-    memcpy(output,start,length);
-    return (int)length;
-}
 
 /* Radio initialization is CPU0-only, with no scheduler lock held. */
 static int pi_wifi_start(void){
-    if(cyw43_available())return 0;
+    if(vb_pi_net.available())return 0;
     pi_wifi_requested=0;puts("[PI-WIFI] SDIO init (built-in firmware set)\n");
-    uint8_t board_mac[6];if(!pi_board_mac(board_mac))cyw43_set_board_mac(board_mac);
-    pi_wifi_busy=1;int rc=cyw43_init(pi_wifi_blob);pi_wifi_busy=0;
+    uint8_t board_mac[6];if(!vb_pi_display.board_mac(board_mac))vb_pi_net.set_board_mac(board_mac);
+    pi_wifi_busy=1;int rc=vb_pi_net.init();pi_wifi_busy=0;
     if(rc)vm_pi_log("[PI-WIFI] Bring-up unavailable (%d)\n",rc);
     else puts("[PI-WIFI] Ready; use wifi scan\n");
     return rc;
@@ -2719,7 +2685,7 @@ static int wifi_syscall(unsigned proc, unsigned operation, uint64_t address) {
     if(operation==VM_SYS_WIFI_INIT){
         vm_unlock(&sched);int rc=pi_wifi_start();vm_lock(&sched);return rc;
     }
-    if (operation != VM_SYS_WIFI_STATUS && !cyw43_available()) return -19;
+    if (operation != VM_SYS_WIFI_STATUS && !vb_pi_net.available()) return -19;
     union {
         struct vm_wifi_join join;
         struct vm_wifi_status status;
@@ -2744,18 +2710,18 @@ static int wifi_syscall(unsigned proc, unsigned operation, uint64_t address) {
     int result;
     switch (operation) {
     case VM_SYS_WIFI_STATUS:
-        result = cyw43_status(&request.status);
+        result = vb_pi_net.status(&request.status);
         break;
     case VM_SYS_WIFI_SCAN:
-        result = cyw43_scan(request.scan.aps, VM_WIFI_SCAN_MAX);
+        result = vb_pi_net.scan(request.scan.aps, VM_WIFI_SCAN_MAX);
         if (result >= 0) request.scan.count = (unsigned)result;
         break;
     case VM_SYS_WIFI_JOIN:
-        result = cyw43_connect(request.join.ssid, request.join.passphrase);
+        result = vb_pi_net.connect(request.join.ssid, request.join.passphrase);
         for (size_t i = 0; i < sizeof(request.join); i++) ((volatile uint8_t *)&request.join)[i] = 0;
         break;
     default:
-        result = cyw43_disconnect();
+        result = vb_pi_net.disconnect();
         break;
     }
     pi_wifi_busy = 0;
@@ -2771,28 +2737,6 @@ static int wifi_syscall(unsigned proc, unsigned operation, uint64_t address) {
 #endif
 
 #include "abi/power_calls.h"
-#ifdef VM_TARGET_PI
-/* BCM2835/BCM2710 PM watchdog block. Linux resets through these registers;
- * setting the RSTS halt partition (0x555) before the watchdog reset makes
- * bootcode.bin stop instead of rebooting, which is the Raspberry Pi
- * software power-off path. */
-#define PI_PM_RSTC UINT64_C(0x3f10001c)
-#define PI_PM_RSTS UINT64_C(0x3f100020)
-#define PI_PM_WDOG UINT64_C(0x3f100024)
-#define PI_PM_PASSWORD UINT32_C(0x5a000000)
-static void pi_pm_reset(int halt){
-    volatile uint32_t *rstc=(volatile uint32_t *)(uintptr_t)PI_PM_RSTC;
-    volatile uint32_t *rsts=(volatile uint32_t *)(uintptr_t)PI_PM_RSTS;
-    volatile uint32_t *wdog=(volatile uint32_t *)(uintptr_t)PI_PM_WDOG;
-    if(halt){*rsts=*rsts|PI_PM_PASSWORD|0x555u;asm volatile("dsb sy":::"memory");}
-    *wdog=PI_PM_PASSWORD|10u;
-    uint32_t val=*rstc;
-    val=(val&0xffffffcfu)|PI_PM_PASSWORD|0x20u;
-    *rstc=val;
-    asm volatile("dsb sy":::"memory");
-    for(;;)asm volatile("wfe":::"memory");
-}
-#endif
 /* Executed only by the CPU0 filesystem worker. Fence new writes before reset.
  * This is a confirmed system-wide operation, not a per-process exit. */
 static long power_control(unsigned proc,uint64_t mode,uint64_t confirm){
@@ -2807,27 +2751,22 @@ static long power_control(unsigned proc,uint64_t mode,uint64_t confirm){
     puts(mode==VM_POWER_REBOOT?"[POWER] reboot: storage fenced and flushed\n":"[POWER] off: storage fenced and flushed\n");
     __atomic_store_n(&stop,1,__ATOMIC_RELEASE);
 #ifdef VM_TARGET_PI
-    pi_audio_shutdown();
-    puts(mode==VM_POWER_REBOOT?"[PI] reboot via PM watchdog\n":"[PI] power off via PM watchdog halt\n");
-    uint32_t start=hal_get_time_us();
-    while(hal_get_time_us()-start<20000u){}
-    pi_pm_reset(mode==VM_POWER_OFF);
-#else
-    psci(mode==VM_POWER_REBOOT?0x84000009u:0x84000008u,0,0,0);
+    vb_pi_audio.shutdown();
 #endif
+    bios.power(mode==VM_POWER_REBOOT);
     park();return -5;
 }
 #ifdef VM_TARGET_PI
 /* Sole radio owner is CPU0. No SDIO I/O while holding the SMP scheduler lock.
  * vn_receive and queue manipulation are synchronized with socket syscalls. */
 static void pi_radio_service(void){
-    if(!cyw43_available())return;
+    if(!vb_pi_net.available())return;
     static uint32_t last;
     uint32_t t=hal_get_time_us();if(t-last<2000)return;last=t;
-    cyw43_service();
-    int linked=cyw43_link_state()==VM_WIFI_ASSOCIATED;
+    vb_pi_net.service();
+    int linked=vb_pi_net.link_state()==VM_WIFI_ASSOCIATED;
     vm_lock(&sched);
-    if(linked&&!network.send){uint8_t mac[6];cyw43_get_mac(mac);if(vn_mac_valid(mac)){
+    if(linked&&!network.send){uint8_t mac[6];vb_pi_net.get_mac(mac);if(vn_mac_valid(mac)){
         pi_net_link(&network,&pi_net_tx,mac);pi_dhcp_retry=0;puts("[PI-NET] WLAN linked; starting DHCP\n");
     }}else if(!linked&&network.send){pi_net_link(&network,&pi_net_tx,0);puts("[PI-NET] WLAN link lost\n");}
     if(!network.send){vm_unlock(&sched);return;}
@@ -2838,11 +2777,11 @@ static void pi_radio_service(void){
             pi_dhcp_retry=tick+1500;
     }
     unsigned char frame[VN_FRAME];
-    for(unsigned i=0;i<8;i++){int n=cyw43_receive(frame,sizeof(frame));if(n<=0)break;vn_receive(&network,frame,(unsigned)n);}
+    for(unsigned i=0;i<8;i++){int n=vb_pi_net.receive(frame,sizeof(frame));if(n<=0)break;vn_receive(&network,frame,(unsigned)n);}
     vd_poll(&network,tick);vt_poll(&network,tick);
     unsigned n=pi_net_peek(&pi_net_tx,frame);
     vm_unlock(&sched);
-    if(n){int r=cyw43_send(frame,n);if(r!=-11){vm_lock(&sched);pi_net_pop(&pi_net_tx);if(r)network.dropped++;vm_unlock(&sched);}}
+    if(n){int r=vb_pi_net.send(frame,n);if(r!=-11){vm_lock(&sched);pi_net_pop(&pi_net_tx);if(r)network.dropped++;vm_unlock(&sched);}}
 }
 #endif
 static void tcp_seed_pool(void){if(network.iss_count>=4)return;unsigned listeners=0;for(unsigned j=0;j<VN_TCP_LISTENERS;j++)listeners+=network.listeners[j].owner!=0;if(!listeners)return;uint32_t v;int r=net_random((unsigned char*)&v,sizeof(v));if(r==(int)sizeof(v))network.iss_pool[network.iss_count++]=v;}
@@ -2911,9 +2850,9 @@ static enum vm_state user_svc(unsigned i,uint64_t tick){
         case VM_SYS_POWER:x[0]=(uint64_t)power_control(s->proc,a,x[1]);break;
         case VM_SYS_AUDIO_STATUS:
 #ifdef VM_TARGET_PI
-            x[0]=(uint64_t)(int64_t)pi_audio_status();
+            x[0]=(uint64_t)(int64_t)vb_pi_audio.status();
 #else
-            x[0]=(uint64_t)(int64_t)(sound.ready?1:sound.failed?-5:-19);
+            x[0]=(uint64_t)(int64_t)vb_audio.status();
 #endif
             break;
         case VM_SYS_AUDIO_WRITE:{
@@ -2921,9 +2860,9 @@ static enum vm_state user_svc(unsigned i,uint64_t tick){
             if(x[1]!=VM_AUDIO_BYTES){x[0]=(uint64_t)-22;break;}if(user_check(s->proc,a,VM_AUDIO_BYTES,0)){x[0]=(uint64_t)-14;break;}
             int16_t pcm[VM_AUDIO_FRAMES*2];user_copy(s->proc,a,pcm,sizeof(pcm),0);
 #ifdef VM_TARGET_PI
-            x[0]=(uint64_t)(int64_t)pi_audio_submit(pcm);
+            x[0]=(uint64_t)(int64_t)vb_pi_audio.submit(pcm);
 #else
-            x[0]=(uint64_t)(int64_t)vs_submit(&sound,pcm);
+            x[0]=(uint64_t)(int64_t)vb_audio.submit(pcm,sizeof pcm);
 #endif
             break;}
         case VM_SYS_CLIPBOARD_SET: case VM_SYS_CLIPBOARD_GET:
@@ -2931,7 +2870,7 @@ static enum vm_state user_svc(unsigned i,uint64_t tick){
             break;
 #ifdef VM_TARGET_PI
         case VM_SYS_GPU_COLOR:{
-            uint32_t color;int r=display_owner==s->proc+1?pi_display_gpu_color(&color):-13;
+            uint32_t color;int r=display_owner==s->proc+1?vb_pi_display.gpu_color(&color):-13;
             if(!r){if(user_check(s->proc,a,4,1))r=-14;else user_copy(s->proc,a,&color,4,1);}
             x[0]=(uint64_t)(int64_t)r;break;}
         case VM_SYS_WIFI_INIT: case VM_SYS_WIFI_STATUS: case VM_SYS_WIFI_SCAN: case VM_SYS_WIFI_JOIN: case VM_SYS_WIFI_LEAVE:
@@ -3011,7 +2950,7 @@ static enum vm_state user_svc(unsigned i,uint64_t tick){
             if(user_check(s->proc,a,(unsigned)x[1],1)){x[0]=(uint64_t)-14;break;}
             unsigned char random[VRNG_BUFFER];
 #ifdef VM_TARGET_PI
-            int r=pi_rng_read(random,(unsigned)x[1]);
+            int r=vb_pi_entropy.read(random,(unsigned)x[1]);
 #else
             int r=vrng_nonblock(&entropy,random,(unsigned)x[1]);
 #endif
@@ -3147,11 +3086,11 @@ static void fs_worker(void) {
 #ifdef VM_IO_CANCEL_TEST
         fs_current_thread = thread;
         if (cancel_test_thread == thread && threads[thread].ctx.c.x[8] == 42)
-            vio_test_defer_notify = 1;
+            vb_defer(1);
 #endif
         state = user_svc((unsigned)thread, ticks());
 #ifdef VM_IO_CANCEL_TEST
-        vio_test_defer_notify = 0;
+        vb_defer(0);
         fs_current_thread = -1;
 #endif
         fs_active = 0;
@@ -3285,6 +3224,10 @@ static void start_lifecycle(uint64_t tick){
         proc_busy[p]=1;sched.proc[p].threads=1;vm_live[p]=1;
         if(load_image(i,p,0,13,k))fail("parent ELF");sched.thread[i].affinity=fixture_mask(k);enqueue(i);
     }
+#ifndef VM_TARGET_PI
+    life_last_tick=phase_start=ticks();
+    life_progress=life_rescues=0;
+#endif
     puts("[LIFE] four dynamic lifecycle supervisors started\n");ipi(present_cpus);
 }
 static int life_finished(void){
@@ -3452,26 +3395,26 @@ static void dispatch(unsigned cpu){
         if (cpu == 0 && phase == 2) {
             if (!usb_attempted) {
                 usb_attempted = 1;
-                if (pi_usb_start()) puts("[PI] USB unavailable; serial console active\n");
+                if (vb_pi_input.start()) puts("[PI] USB unavailable; serial console active\n");
             }
             pi_display_config_service();
             pi_flip_service();
-            pi_display_gpu_service();
+            vb_pi_display.gpu_service();
             vm_lock(&sched);int console_visible=!display_owner && __atomic_load_n(&pi_flip,__ATOMIC_ACQUIRE)==PI_FLIP_IDLE;vm_unlock(&sched);
-            pi_display_console_service(console_visible);
-            pi_usb_service();
+            vb_pi_display.console_service(console_visible);
+            vb_pi_input.service();
             vm_lock(&sched);
-            pi_usb_collect(display_owner ? &input_events : 0);
+            vb_pi_input.collect(display_owner != 0);
             vm_unlock(&sched);
             int hw_safe=now()>=pi_hw_after&&(desktop_auto?pi_first_frame:pi_console_usable);
             if(hw_safe&&pi_audio_requested){
                 pi_audio_requested=0;puts("[PI-AUDIO] deferred init\n");
-                int ar=pi_audio_init(pi_display_dma_channels());
+                int ar=vb_pi_audio.init(vb_pi_display.dma_channels());
                 if(ar)vm_pi_log("[PI-AUDIO] HDMI audio unavailable (%d)\n",ar);
             }
             if(hw_safe&&pi_v3d_requested){
                 pi_v3d_requested=0;puts("[PI-DISPLAY] deferred VideoCore IV probe\n");
-                int gr=pi_display_probe_v3d(0x80000,(uintptr_t)__bss_end);
+                int gr=vb_pi_display.probe_v3d(0x80000,(uintptr_t)__bss_end);
                 if(gr)vm_pi_log("[PI-DISPLAY] VideoCore IV probe unavailable (%d)\n",gr);
             }
             if (hw_safe&&pi_wifi_requested) {
@@ -3481,7 +3424,9 @@ static void dispatch(unsigned cpu){
             pi_radio_service();
         }
 #endif
-        if(cpu==0&&__atomic_load_n(&vio_online,__ATOMIC_ACQUIRE))vio_notify();
+#ifndef VM_TARGET_PI
+        if(cpu==0&&vb_storage.online())vb_storage.notify();
+#endif
         vm_lock(&sched);
         uint64_t tick = ticks();
         if (cpu == 0 && phase == 2) {
@@ -3490,15 +3435,52 @@ static void dispatch(unsigned cpu){
             tcp_seed_pool();net_device_poll();
             display_poll();
 #ifdef VM_TARGET_PI
-            pi_audio_service();
-            pi_usb_collect(display_owner ? &input_events : 0);
+            vb_pi_audio.service();
+            vb_pi_input.collect(display_owner != 0);
 #endif
         }
         wake(tick);
         if(cpu==0&&!phase&&(finished()||tick>2000)){
-            if(!finished())fail("regression deadline");regression_ok=report();if(!regression_ok)fail("regression");start_lifecycle(tick);
+            if(!finished()){
+                puts("[SMP] deadline ticks=");hex(tick);puts("\n");
+                for(unsigned c=0;c<cpu_count;c++){
+                    puts("[SMP] cpu=");dec(c);puts(" current_tid=");dec(sched.current[c]+1);
+                    puts(" ready_mask=");hex(sched.runq[c]);puts("\n");
+                }
+                for(unsigned j=0;j<TEST_THREADS;j++){
+                    struct vm_slot *t=&sched.thread[j];
+                    if(t->state==DONE||t->state==FAULT)continue;
+                    puts("[SMP] pending tid=");dec(j+1);puts(" state=");dec(t->state);
+                    puts(" affinity=");hex(t->affinity);puts(" dispatch=");dec(t->dispatch);
+                    puts(" irq=");dec(t->irq);puts("\n");
+                }
+                fail("regression deadline");
+            }
+            regression_ok=report();if(!regression_ok)fail("regression");start_lifecycle(tick);
         }
+#ifndef VM_TARGET_PI
+        if(cpu==0&&phase==1){
+            tick=ticks();
+            int expired=life_timeout(tick);
+            /* Keep initial CPU coverage mandatory. After two seconds of
+             * stalled progress let another vCPU claim a READY supervisor.
+             * vm_claim already checks affinity and steals across queues. */
+            if(tick-life_last_tick>=200 && life_cpu_mask==present_cpus){
+                for(unsigned j=TEST_THREADS;j<CHILD_FIRST;j++){
+                    struct vm_slot *t=&sched.thread[j];
+                    if(t->state==READY && t->owner==-1 && t->queued>=0 && t->affinity!=present_cpus){
+                        t->affinity=present_cpus;life_rescues++;
+                        puts("[LIFE] relaxed READY affinity tid=");dec(j+1);puts("\n");
+                    }
+                }
+            }
+            if(life_finished()||expired){
+                puts("[LIFE] elapsed ticks=");hex(tick-phase_start);
+                puts(" stalled ticks=");hex(tick-life_last_tick);
+                puts(" rescues=");dec(life_rescues);puts("\n");
+#else
         if(cpu==0&&phase==1&&(life_finished()||tick-phase_start>2000)){
+#endif
             if(!life_finished()){
                 puts("[LIFE] deadline elapsed ticks=");hex(tick-phase_start);puts("\n");
                 for(unsigned c=0;c<VM_CPUS;c++){
@@ -3516,6 +3498,9 @@ static void dispatch(unsigned cpu){
                 life_report();fail("lifecycle deadline");
             }unsigned ok=life_report();if(!ok||!regression_ok)fail("lifecycle");puts("[SMP] PASS all mandatory checks\n");start_userspace();
         }
+#ifndef VM_TARGET_PI
+        }
+#endif
         if(cpu==0&&phase==2)fs_worker();
         if(cpu==0&&phase==2&&!vm_live[0]&&(sched.thread[0].state==DONE||sched.thread[0].state==FAULT)
            && !shutdown_waiters()){
@@ -3545,9 +3530,9 @@ static void dispatch(unsigned cpu){
             if (block_service && vk_release(block_service)) fail("block reference release");
             vk_shutdown(&board.registry);
 #ifdef VM_TARGET_PI
-            pi_audio_shutdown();
-            cyw43_shutdown();
-            pi_usb_stop();
+            vb_pi_audio.shutdown();
+            vb_pi_net.shutdown();
+            vb_pi_input.stop();
             puts("[PI] HALTED\n");
 #endif
             __atomic_store_n(&stop,1,__ATOMIC_RELEASE);vm_unlock(&sched);shutdown();
@@ -3576,6 +3561,10 @@ static void dispatch(unsigned cpu){
         }
         if(i>=0&&(unsigned)i>=TEST_THREADS)life_cpu_mask|=1u<<cpu;
         uint64_t idle = phase == 2 && i < 0 ? idle_interval() : 0;
+#ifndef VM_TARGET_PI
+        /* Bound polling of an empty queue while the other vCPUs advance. */
+        if(phase<2 && i<0)idle=frequency/2000+1;
+#endif
         vm_unlock(&sched);
         if(first){
             while(__atomic_load_n(&boot_claimed,__ATOMIC_ACQUIRE)!=present_cpus)asm volatile("yield");
@@ -3585,7 +3574,10 @@ static void dispatch(unsigned cpu){
 #endif
         }
         if(i<0){
-            if (idle) sleep_until_irq(idle);
+            if (idle) {
+                int pending=sleep_until_irq(idle);
+                if(pending==1)core_ipi[cpu]++;
+            }
             else asm volatile("yield"); /* preserve early SMP test interleaving */
             continue;
         }
@@ -3603,9 +3595,12 @@ static void dispatch(unsigned cpu){
             if(!phase&&s->irq==1&&(unsigned)i<cpu_count)s->affinity=i==0?fixture_mask(1):present_cpus;
             if(!phase&&i==0&&s->irq==2)s->affinity=present_cpus;
             if(!phase&&(unsigned)i<WORKERS&&s->irq>=QUANTA)*(volatile uint64_t *)(images[i]+0x10008)=1;
-        }else if(event==2&&(irq==1||irq>=1020||(vio_online&&irq==(int)vio_irq_id())
+        }else if(event==2&&(irq==1||irq>=1020
+#ifndef VM_TARGET_PI
+                          ||(vb_storage.online()&&irq==(int)vb_storage.irq())
+#endif
 #ifdef VM_TARGET_PI
-                          || irq == PI_USB_IRQ
+                          || irq == VB_PI_USB_IRQ
 #endif
                           )){if(irq==1)core_ipi[cpu]++;}
         else if(event==1&&((esr>>26)&63)==0x15&&(esr&0xffff)==0)state=svc((unsigned)i,cpu,ticks());
@@ -3624,28 +3619,35 @@ static void dispatch(unsigned cpu){
 }
 void secondary_main(unsigned cpu){mmu_on();platform_irq_cpu(cpu);__atomic_fetch_or(&online,1u<<cpu,__ATOMIC_ACQ_REL);while(!__atomic_load_n(&started,__ATOMIC_ACQUIRE))asm volatile("yield");bio_smp_test(cpu);dispatch(cpu);}
 void primary_main(unsigned cpu, uintptr_t dtb){
+    if(!vb_valid(&bios))park();
+    bios.console_init();
 #ifdef VM_TARGET_PI
-    pi_console_pins();
-    REG(UART+0x30)=0;REG(UART+0x24)=26;REG(UART+0x28)=3; /* 48 MHz, 115200 baud */
+    if(!vb_pi_drivers_valid())fail("VibeBIOS Pi driver ABI");
+    puts("[VibeBIOS] Pi platform + net + storage + audio + display + input + entropy ABI v1 ready\n");
 #else
-    REG(UART+0x30)=0;REG(UART+0x24)=13;REG(UART+0x28)=1;
+    if(!vb_devices_valid(&bios_devices))fail("VibeBIOS device ABI");
+    if(!vb_drivers_valid(&vb_net,&vb_audio,&vb_storage))fail("VibeBIOS drivers ABI");
+    puts("[VibeBIOS] net + storage + audio ABI v1 ready\n");
+    if(!vb_io_valid(&vb_display,&vb_input))fail("VibeBIOS IO ABI");
+    puts("[VibeBIOS] display + input ABI v1 ready\n");
+    puts("[VibeBIOS] external object + devices v1 ready\n");
 #endif
-    REG(UART+0x2c)=0x60;REG(UART+0x30)=0x301;puts("[SMP] VibeMach Native " VM_VERSION " asynchronous block transport\n");
-    asm volatile("mrs %0,cntfrq_el0":"=r"(frequency));if(frequency<100)fail("timer frequency");quantum=frequency/100;
+    puts("[VibeBIOS] v1 ");puts(bios.name);puts("\n");
+    puts("[SMP] VibeMach Native " VM_VERSION " asynchronous block transport\n");
+    frequency=bios.frequency();if(frequency<100)fail("timer frequency");quantum=frequency/100;
     /* With stage-1 translation disabled, EL1 data accesses can have Device
      * attributes. An unaligned store emitted by the compiler during vm_init
      * then raises an alignment abort. Only construct aligned descriptors
      * before enabling Normal RAM mappings; initialize scheduler afterwards. */
     tables();mmu_on();puts("[SMP] MMU on\n");
     vm_init(&sched);puts("[SMP] scheduler initialized\n");
-#ifndef VM_TARGET_PI
-    gic_dist();
-#endif
+    bios.irq_init(dtb);
     platform_irq_cpu(cpu);
 #ifdef VM_TARGET_PI
     puts("[PI] BCM2836 local interrupts ready\n");
 #else
     puts("[SMP] GIC ready\n");
+    puts("[QEMU] virtual timer ready\n");
 #endif
     platform_init(dtb);
 #ifdef VM_BIO_TEST
@@ -3662,12 +3664,12 @@ void primary_main(unsigned cpu, uintptr_t dtb){
     __atomic_store_n(&online,1,__ATOMIC_RELEASE);
 #ifdef VM_TARGET_PI
     cpu_count = VM_CPUS;
-    for (unsigned c = 1; c < cpu_count; c++) pi_release_cpu(c, pa(secondary_entry));
+    for (unsigned c = 1; c < cpu_count; c++) bios.cpu_start(c,pa(secondary_entry));
 #else
     /* QEMU returns INVALID_PARAMS for an absent affinity. */
     cpu_count = 1;
     for (unsigned c = 1; c < VM_CPUS; c++) {
-        long rc = psci(0xc4000003, c, pa(secondary_entry), c);
+        long rc = bios.cpu_start(c,pa(secondary_entry));
         if (rc == -2) break;
         if (rc) {
             puts("[SMP] CPU_ON rc=");hex((uint64_t)rc);puts("\n");
@@ -3692,6 +3694,23 @@ void primary_main(unsigned cpu, uintptr_t dtb){
     }
     puts("[SMP] online mask=");hex(present_cpus);puts("\n");
     epoch=now();__atomic_store_n(&started,1,__ATOMIC_RELEASE);
-    bio_smp_test(0);vio_wait_result=fs_block_wait;ipi(present_cpus);dispatch(0);
+#ifdef VM_AUDIO_TEST
+    static const int16_t silence[VM_AUDIO_FRAMES*2];
+    if(vb_audio.status()!=1 || vb_audio.submit(silence,1)!=-22)fail("audio format");
+    uint64_t deadline=now()+frequency*4;
+    for(unsigned n=0;n<12;){
+        vb_audio.poll();
+        int rc=vb_audio.submit(silence,sizeof silence);
+        if(!rc)n++;
+        else if(rc!=-11 || now()>deadline)fail("audio queue");
+    }
+    puts("[AUDIO] PASS 12 PCM blocks, four-slot ring reused\n");
+#endif
+    bio_smp_test(0);
+#ifndef VM_TARGET_PI
+    vb_storage.set_wait(fs_block_wait);
+#endif
+    ipi(present_cpus);dispatch(0);
 
 }
+

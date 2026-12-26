@@ -28,9 +28,13 @@ $(B)/boot.o: $(P)/boot.S | $(B)
 	$(CC_ARM) $(CFLAGS) -c $< -o $@
 $(B)/native_entry.o: $(P)/abi/native_entry.S | $(B)
 	$(CC_ARM) $(CFLAGS) -c $< -o $@
-$(B)/main.o: $(P)/main.c $(wildcard $(P)/*.h) $(wildcard $(P)/abi/*.h) $(P)/Makefile VERSION | $(B)
+$(B)/main.o: $(P)/main.c $(P)/vibebios/io.h $(P)/vibebios/drivers.h $(P)/vibebios/private-dma.h $(P)/vibebios/abi.h $(P)/vibebios/platform.h $(wildcard $(P)/*.h) $(wildcard $(P)/abi/*.h) $(P)/Makefile VERSION | $(B)
 	$(CC_ARM) $(CFLAGS) -c $< -o $@
-$(B)/kernel.elf: $(B)/boot.o $(B)/main.o $(B)/native_entry.o $(B)/payload.o $(P)/linker.ld
+$(B)/vibebios-qemu.o: $(P)/vibebios/qemu.c $(P)/vibebios/abi.h $(P)/vibebios/platform.h $(P)/vibebios/arm64.inc $(wildcard $(P)/*.h) | $(B)
+	$(CC_ARM) $(CFLAGS) -c $< -o $@
+$(B)/vb-%.o: $(P)/vibebios/%.c $(P)/vibebios/io.h $(P)/vibebios/drivers.h $(P)/vibebios/private-dma.h $(wildcard $(P)/*.h) $(P)/abi/display_calls.h | $(B)
+	$(CC_ARM) $(CFLAGS) -c $< -o $@
+$(B)/kernel.elf: $(B)/boot.o $(B)/main.o $(B)/vibebios-qemu.o $(B)/vb-display.o $(B)/vb-input.o $(B)/vb-net.o $(B)/vb-storage.o $(B)/vb-audio.o $(B)/native_entry.o $(B)/payload.o $(P)/linker.ld
 	$(LD_ARM) -nostdlib -T $(P)/linker.ld -z max-page-size=4096 $(filter %.o,$^) -o $@
 $(B)/kernel.img: $(B)/kernel.elf
 	$(OBJCOPY_ARM) -O binary $< $@
@@ -142,9 +146,9 @@ $(B)/cache-test: $(P)/cache-test.c $(P)/block.h | $(B)
 test-bio: test-prerequisites $(B)/bio-test.img
 	python3 $(P)/bio-test.py "$(QEMU)" $(B)/bio-test.img > $(B)/bio-test.log 2>&1 || { cat $(B)/bio-test.log; exit 1; }
 	@cat $(B)/bio-test.log
-$(B)/main-bio-test.o: $(P)/main.c $(wildcard $(P)/*.h) $(wildcard $(P)/abi/*.h) $(P)/Makefile VERSION | $(B)
+$(B)/main-bio-test.o: $(P)/main.c $(P)/vibebios/io.h $(P)/vibebios/drivers.h $(P)/vibebios/private-dma.h $(wildcard $(P)/*.h) $(wildcard $(P)/abi/*.h) $(P)/Makefile VERSION | $(B)
 	$(CC_ARM) $(CFLAGS) -DVM_BIO_TEST=1 -c $< -o $@
-$(B)/bio-test.elf: $(B)/boot.o $(B)/main-bio-test.o $(B)/native_entry.o $(B)/payload.o $(P)/linker.ld
+$(B)/bio-test.elf: $(B)/boot.o $(B)/main-bio-test.o $(B)/vibebios-qemu.o $(B)/vb-display.o $(B)/vb-input.o $(B)/vb-net.o $(B)/vb-storage-bio.o $(B)/vb-audio.o $(B)/native_entry.o $(B)/payload.o $(P)/linker.ld
 	$(LD_ARM) -nostdlib -T $(P)/linker.ld -z max-page-size=4096 $(filter %.o,$^) -o $@
 $(B)/bio-test.img: $(B)/bio-test.elf
 	$(OBJCOPY_ARM) -O binary $< $@
@@ -153,13 +157,13 @@ $(B)/bio-test.img: $(B)/bio-test.elf
 test-io-cancel: test-prerequisites $(B)/io-cancel-test.img disk
 	python3 $(P)/qemu-test.py "$(QEMU)" $(B)/io-cancel-test.img $(B)/disk.ext4 --cancel > $(B)/io-cancel.log 2>&1 || { cat $(B)/io-cancel.log; exit 1; }
 	@cat $(B)/io-cancel.log
-$(B)/main-io-cancel-test.o: $(P)/main.c $(wildcard $(P)/*.h) $(wildcard $(P)/abi/*.h) $(P)/Makefile VERSION | $(B)
+$(B)/main-io-cancel-test.o: $(P)/main.c $(P)/vibebios/io.h $(P)/vibebios/drivers.h $(P)/vibebios/private-dma.h $(wildcard $(P)/*.h) $(wildcard $(P)/abi/*.h) $(P)/Makefile VERSION | $(B)
 	$(CC_ARM) $(CFLAGS) -DVM_IO_CANCEL_TEST=1 -c $< -o $@
 $(B)/io-cancel-ramfs.vrf: $(B)/app-init.elf $(B)/app-sh.elf $(B)/app-hello.elf $(B)/app-service.elf $(B)/app-io-cancel.elf $(B)/app-orphan.elf $(B)/app-ports-fixture.elf $(B)/app-file-fixture.elf $(B)/app-posix-fixture.elf $(B)/app-pty-echo.elf $(B)/app-runtime-fixture.elf $(B)/app-runtime-child.elf $(B)/app-net-fixture.elf $(B)/app-windowserver.elf $(B)/app-surface-client.elf $(B)/app-vibepkg.elf $(B)/app-vibesettings.elf $(B)/app-desktop.elf $(P)/apps/motd.txt $(P)/mkramfs.py
 	python3 $(P)/mkramfs.py $@ /sbin/init=$(B)/app-init.elf /bin/sh=$(B)/app-sh.elf /bin/hello=$(B)/app-hello.elf /bin/service=$(B)/app-service.elf /bin/io-cancel=$(B)/app-io-cancel.elf /bin/orphan=$(B)/app-orphan.elf /bin/ports-fixture=$(B)/app-ports-fixture.elf /bin/file-fixture=$(B)/app-file-fixture.elf /bin/posix-fixture=$(B)/app-posix-fixture.elf /bin/pty-echo=$(B)/app-pty-echo.elf /bin/runtime-fixture=$(B)/app-runtime-fixture.elf /bin/runtime-child=$(B)/app-runtime-child.elf /bin/net-fixture=$(B)/app-net-fixture.elf /sbin/windowserver=$(B)/app-windowserver.elf /bin/surface-client=$(B)/app-surface-client.elf /bin/vibepkg=$(B)/app-vibepkg.elf /bin/vibesettings=$(B)/app-vibesettings.elf /bin/desktop=$(B)/app-desktop.elf /etc/motd=$(P)/apps/motd.txt
 $(B)/payload-io-cancel.o: $(P)/payload.S $(B)/worker.elf $(B)/io-cancel-ramfs.vrf | $(B)
 	$(CC_ARM) $(CFLAGS) -DVM_INITRAMFS_IMAGE='"$(B)/io-cancel-ramfs.vrf"' -c $< -o $@
-$(B)/io-cancel-test.elf: $(B)/boot.o $(B)/main-io-cancel-test.o $(B)/native_entry.o $(B)/payload-io-cancel.o $(P)/linker.ld
+$(B)/io-cancel-test.elf: $(B)/boot.o $(B)/main-io-cancel-test.o $(B)/vibebios-qemu.o $(B)/vb-display.o $(B)/vb-input.o $(B)/vb-net.o $(B)/vb-storage-io-cancel.o $(B)/vb-audio.o $(B)/native_entry.o $(B)/payload-io-cancel.o $(P)/linker.ld
 	$(LD_ARM) -nostdlib -T $(P)/linker.ld -z max-page-size=4096 $(filter %.o,$^) -o $@
 $(B)/io-cancel-test.img: $(B)/io-cancel-test.elf
 	$(OBJCOPY_ARM) -O binary $< $@
@@ -509,3 +513,17 @@ $(B)/app-desktop-pi.o: VibeDesktopKDE/desktop.c $(wildcard VibeDesktopKDE/*.h) $
 	$(CC_ARM) $(SDK_CFLAGS) -DVM_PI_DESKTOP -c $< -o $@
 $(B)/app-desktop-pi.elf: $(B)/app-desktop-pi.o $(B)/crt-arm64.o $(B)/libvibe.a $(B)/libvibeui.a VibeDesktopKDE/desktop.ld
 	$(LD_ARM) -nostdlib -T VibeDesktopKDE/desktop.ld -z max-page-size=4096 $(filter %.o %.a,$^) -o $@
+
+$(B)/vb-storage-bio.o: $(P)/vibebios/storage.c $(wildcard $(P)/vibebios/*.h) $(wildcard $(P)/*.h) | $(B)
+	$(CC_ARM) $(CFLAGS) -DVM_BIO_TEST=1 -c $< -o $@
+
+$(B)/vb-storage-io-cancel.o: $(P)/vibebios/storage.c $(wildcard $(P)/vibebios/*.h) $(wildcard $(P)/*.h) | $(B)
+	$(CC_ARM) $(CFLAGS) -DVM_IO_CANCEL_TEST=1 -c $< -o $@
+
+# Bounded TCP RX/FD performance regression, no ARM64 tools needed.
+.PHONY: net-perf-test
+net-perf-test: $(B)/net-perf-test
+	$(B)/net-perf-test
+$(B)/net-perf-test: $(P)/net-perf-test.c $(P)/net-fd.h $(P)/tcp.h $(P)/net.h $(P)/dhcp.h $(P)/abi/network_calls.h $(P)/abi/socket_calls.h $(P)/abi/posix_calls.h | $(B)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation $< -o $@
+host-test: net-perf-test

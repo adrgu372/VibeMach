@@ -17,7 +17,7 @@ $(PI_BUILD):
 $(PI_BUILD)/boot.o: $(P)/boot.S $(P)/Makefile ports/pi/Makefile | $(PI_BUILD)
 	$(CC_ARM) $(CFLAGS) $(PI_FLAGS) -c $< -o $@
 
-$(PI_BUILD)/main.o: $(P)/main.c $(wildcard $(P)/*.h) $(wildcard $(P)/abi/*.h) $(wildcard $(PI_PORT)/*.h) $(PI_DRIVERS)/cyw43.h $(P)/Makefile ports/pi/Makefile VERSION | $(PI_BUILD)
+$(PI_BUILD)/main.o: $(P)/main.c $(wildcard $(P)/vibebios/*.h) $(wildcard $(P)/vibebios/*.inc) $(wildcard $(P)/*.h) $(wildcard $(P)/abi/*.h) $(wildcard $(PI_PORT)/*.h) $(PI_DRIVERS)/cyw43.h $(P)/Makefile ports/pi/Makefile VERSION | $(PI_BUILD)
 	$(CC_ARM) $(CFLAGS) $(PI_DRIVER_FLAGS) -c $< -o $@
 
 $(PI_BUILD)/sdhost.o: $(PI_USB)/sdhost.c $(PI_PORT)/pi-sd.h $(PI_PORT)/vm-pi-driver.h ports/pi/Makefile | $(PI_BUILD)
@@ -41,7 +41,7 @@ $(PI_BUILD)/pi-display.o: $(PI_PORT)/pi-display.c $(PI_PORT)/pi-console.h $(PI_P
 $(PI_BUILD)/usb-%.o: $(PI_USB)/usb/%.c $(wildcard $(PI_USB)/usb/*.h) $(PI_PORT)/vm-pi-driver.h ports/pi/Makefile | $(PI_BUILD)
 	$(CC_ARM) $(CFLAGS) $(PI_DRIVER_FLAGS) -fgnu89-inline -Wno-unused-parameter -c $< -o $@
 
-$(PI_BUILD)/pi-usb.o: $(PI_PORT)/pi-usb.c $(PI_PORT)/pi-usb.h $(PI_PORT)/pi-display.h $(PI_PORT)/vm-pi-driver.h $(wildcard $(PI_USB)/usb/*.h) sdk/include/vibe/libc.h ports/pi/Makefile | $(PI_BUILD)
+$(PI_BUILD)/pi-usb.o: $(PI_PORT)/pi-usb.c $(PI_PORT)/pi-usb.h $(wildcard $(P)/vibebios/*.h) $(PI_PORT)/vm-pi-driver.h $(wildcard $(PI_USB)/usb/*.h) sdk/include/vibe/libc.h ports/pi/Makefile | $(PI_BUILD)
 	$(CC_ARM) $(CFLAGS) $(PI_DRIVER_FLAGS) -c $< -o $@
 
 $(PI_BUILD)/sdk-%.o: sdk/src/%.c sdk/include/vibe/libc.h ports/pi/Makefile | $(PI_BUILD)
@@ -50,7 +50,29 @@ $(PI_BUILD)/sdk-%.o: sdk/src/%.c sdk/include/vibe/libc.h ports/pi/Makefile | $(P
 $(PI_BUILD)/payload.o: $(P)/payload.S $(B)/worker.elf $(PI_RAMFS) | $(PI_BUILD)
 	$(CC_ARM) $(CFLAGS) $(PI_FLAGS) -DVM_INITRAMFS_IMAGE='"$(abspath $(PI_RAMFS))"' -c $< -o $@
 
-$(PI_BUILD)/kernel8.elf: $(PI_BUILD)/boot.o $(PI_BUILD)/main.o $(PI_BUILD)/pi-usb.o $(PI_USB_OBJECTS) $(PI_BUILD)/sdhost.o $(PI_BUILD)/sdio-arasan.o $(PI_BUILD)/cyw43.o $(PI_BUILD)/wifi-firmware.o $(PI_BUILD)/pi-audio.o $(PI_BUILD)/pi-display.o $(B)/pi-v3d.o $(PI_BUILD)/sdk-strings.o $(PI_BUILD)/sdk-format.o $(B)/native_entry.o $(PI_BUILD)/payload.o $(P)/linker.ld
+# VibeBIOS Pi: stable ABI tables and separate relocatable driver modules.
+PI_BIOS_DIR ?= $(PI_BUILD)
+PI_BIOS_OBJECTS := $(addprefix $(PI_BIOS_DIR)/vb-pi-,platform.o net.o storage.o audio.o display.o input.o entropy.o)
+$(PI_BUILD)/vb-pi-platform.o: $(P)/vibebios/pi.c $(P)/vibebios/pi.inc $(P)/vibebios/arm64.inc $(wildcard $(P)/vibebios/*.h) $(P)/pi-platform.h $(P)/sched.h ports/pi/Makefile | $(PI_BUILD)
+	$(CC_ARM) $(CFLAGS) $(PI_DRIVER_FLAGS) -c $< -o $@
+
+$(PI_BUILD)/vb-pi-%-abi.o: $(P)/vibebios/pi-%.c $(wildcard $(P)/vibebios/*.h) $(wildcard $(PI_PORT)/*.h) $(PI_DRIVERS)/cyw43.h $(P)/input.h $(P)/fdt.h $(wildcard $(P)/abi/*.h) ports/pi/Makefile | $(PI_BUILD)
+	$(CC_ARM) $(CFLAGS) $(PI_DRIVER_FLAGS) -c $< -o $@
+
+$(PI_BUILD)/vb-pi-net.o: $(PI_BUILD)/vb-pi-net-abi.o $(PI_BUILD)/cyw43.o $(PI_BUILD)/sdio-arasan.o $(PI_BUILD)/wifi-firmware.o
+	$(LD_ARM) -r $^ -o $@
+$(PI_BUILD)/vb-pi-storage.o: $(PI_BUILD)/vb-pi-storage-abi.o $(PI_BUILD)/sdhost.o
+	$(LD_ARM) -r $^ -o $@
+$(PI_BUILD)/vb-pi-audio.o: $(PI_BUILD)/vb-pi-audio-abi.o $(PI_BUILD)/pi-audio.o
+	$(LD_ARM) -r $^ -o $@
+$(PI_BUILD)/vb-pi-display.o: $(PI_BUILD)/vb-pi-display-abi.o $(PI_BUILD)/pi-display.o $(B)/pi-v3d.o
+	$(LD_ARM) -r $^ -o $@
+$(PI_BUILD)/vb-pi-input.o: $(PI_BUILD)/vb-pi-input-abi.o $(PI_BUILD)/pi-usb.o $(PI_USB_OBJECTS)
+	$(LD_ARM) -r $^ -o $@
+$(PI_BUILD)/vb-pi-entropy.o: $(PI_BUILD)/vb-pi-entropy-abi.o
+	$(LD_ARM) -r $^ -o $@
+
+$(PI_BUILD)/kernel8.elf: $(PI_BUILD)/boot.o $(PI_BUILD)/main.o $(PI_BIOS_OBJECTS) $(PI_BUILD)/sdk-strings.o $(PI_BUILD)/sdk-format.o $(B)/native_entry.o $(PI_BUILD)/payload.o $(P)/linker.ld
 	$(LD_ARM) -nostdlib --gc-sections --defsym=__kernel_base=0x80000 -T $(P)/linker.ld -z max-page-size=4096 $(filter %.o,$^) -o $@
 
 $(PI_BUILD)/kernel8.img: $(PI_BUILD)/kernel8.elf

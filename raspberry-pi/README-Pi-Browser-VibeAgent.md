@@ -1,8 +1,8 @@
 # VibeMach Raspberry Pi Zero 2 W — VibeWeb + VibeAgent
 
 Imagine completă de card SD (256 MiB: MBR + FAT32 firmware 64 MiB + EXT4 128 MiB + spațiu liber), construită din:
-- - kernel VibeMach 0.6 (`0.16.7-browser-gc`) cu driverele Pi 0.4.8: SDHOST read/write, EXT4, framebuffer mailbox double-buffer nativ până la 1920x1080, present blit accelerat V3D TMU cu fallback CPU, consolă HDMI, USB HID (tastatură/mouse Report Protocol cu wheel și axe late), CYW43 cu firmware/NVRAM/CLM incluse în kernel, rețea/DHCP, RNG hardware, audio HDMI, restart/shutdown prin PM watchdog;
-- VibeWeb (`/disk/vibeweb`, ~18.9 MB) — browserul nativ litehtml + LibJS + libcurl/OpenSSL suprafață nativă până la 1920x1080, încărcare progresivă plain/gzip, click-uri și layout responsive;
+- kernel VibeMach 0.6.1 (`0.16.7-browser-gc`) cu VibeBIOS Pi modular (platformă, net, stocare, audio, display, input, entropie ca module ARM64 relocabile) și driverele Pi 0.4.8: SDHOST read/write, EXT4, framebuffer mailbox double-buffer nativ până la 1920x1080, present blit accelerat V3D TMU cu fallback CPU, consolă HDMI, USB HID (tastatură/mouse Report Protocol cu wheel și axe late), CYW43 cu firmware/NVRAM/CLM incluse în kernel, rețea/DHCP, RNG hardware, audio HDMI, restart/shutdown prin PM watchdog;
+- VibeWeb (`/disk/vibeweb`, ~19.0 MB) — browserul nativ litehtml + LibJS + libcurl/OpenSSL cu suprafață nativă până la 1920x1080, încărcare progresivă plain/gzip, scripturi externe paralele, sincronizare DOM/geometrie în loturi, cache RAM controlat pentru resurse publice HTTPS, CSS/redirecționare robustă și click-uri aliniate;
 - VibeAgent 0.1.0 (`/disk/vibeagent`, pachet VPKG3 și copie instalată în `/disk/apps/vibeagent/0.1.0/main`);
 - utilitarul `/disk/chmod` pentru permisiunile fișierelor obișnuite create de utilizator pe EXT4;
 - VibeTerm interactiv în desktop: PTY real, stdin/stdout/stderr moștenite de copii, ANSI/VT100, scrollback, redimensionare, compatibil cu Dash, Nano și VibeAgent;
@@ -14,7 +14,7 @@ Imagine completă de card SD (256 MiB: MBR + FAT32 firmware 64 MiB + EXT4 128 Mi
 Fișier imagine:
 
 ```
-raspberry-pi/VibeMach-Raspberry-Pi-Zero-2-W-0.6-Browser-VibeAgent-Terminal-Notepad.img.xz
+raspberry-pi/VibeMach-Raspberry-Pi-Zero-2-W-0.6.1-Browser-VibeAgent-Terminal-Notepad.img.xz
 ```
 
 SHA-256 este în fișierul `.img.xz.sha256` alăturat.
@@ -25,13 +25,13 @@ Cu Raspberry Pi Imager: *Use custom* → fișierul `.img.xz` (sau decomprimat `.
 Sau pe Linux, atenție la dispozitivul cardului (`/dev/sdX`, NU o partiție):
 
 ```bash
-xz -dc raspberry-pi/VibeMach-Raspberry-Pi-Zero-2-W-0.6-Browser-VibeAgent-Terminal-Notepad.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+xz -dc raspberry-pi/VibeMach-Raspberry-Pi-Zero-2-W-0.6.1-Browser-VibeAgent-Terminal-Notepad.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
 ```
 
 Pentru GNOME Disks, decomprimă întâi:
 
 ```bash
-xz -dc raspberry-pi/VibeMach-Raspberry-Pi-Zero-2-W-0.6-Browser-VibeAgent-Terminal-Notepad.img.xz > pi.img
+xz -dc raspberry-pi/VibeMach-Raspberry-Pi-Zero-2-W-0.6.1-Browser-VibeAgent-Terminal-Notepad.img.xz > pi.img
 # apoi GNOME Disks → Restore Disk Image → pi.img
 ```
 
@@ -141,7 +141,7 @@ run /disk/apps/vibeagent/0.1.0/main --help
 Testul QEMU `raspi3ap` pornește kernelul din imaginea SD, trece de la desktop la consolă cu tastatura USB, rulează Dash interactiv și verifică salvarea în Nano. Verifică aplicarea permisiunilor în EXT4, citirea configurației și inițializarea OpenSSL cu RNG-ul BCM2837 emulat. Confirmă și afișarea paginii locale în VibeWeb. Generatorul fizic, Wi-Fi și accesul la API rămân de verificat pe placă.
 
 ```bash
-image=raspberry-pi/VibeMach-Raspberry-Pi-Zero-2-W-0.5.9-Browser-VibeAgent-Terminal-Notepad.img
+image=raspberry-pi/VibeMach-Raspberry-Pi-Zero-2-W-0.6.1-Browser-VibeAgent-Terminal-Notepad.img
 # opțional: primul argument poate fi o imagine de bază 0.4.3; fără el se folosește developer-full/unix-ready.ext4
 ./build-pi-browser.sh "" "$image"
 python3 source/qemu/ports/pi/test-browser-image.py "$image.xz"

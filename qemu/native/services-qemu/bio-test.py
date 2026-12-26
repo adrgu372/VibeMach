@@ -16,8 +16,8 @@ with tempfile.TemporaryDirectory(prefix="vibemach-bio-") as directory:
     disk.write_bytes(original)
     error_config.write_text('[inject-error]\nevent = "read_aio"\nsector = "16"\nerrno = "5"\n')
     args = [
-        qemu, "-accel", "tcg,thread=multi", "-M", "virt,gic-version=2,secure=off,virtualization=off",
-        "-cpu", "cortex-a53", "-smp", "4", "-m", "128M", "-nographic", "-monitor", "none",
+        qemu, "-nic", "none", "-accel", "tcg,thread=multi", "-M", "virt,gic-version=2,secure=off,virtualization=off",
+        "-cpu", "cortex-a53", "-smp", "4", "-m", "512M", "-nographic", "-monitor", "none",
         "-global", "virtio-mmio.force-legacy=false",
         "-drive", f"file=blkdebug:{error_config}:{disk},if=none,id=vd0,format=raw,werror=report,rerror=report",
         "-device", "virtio-blk-device,drive=vd0", "-kernel", kernel,

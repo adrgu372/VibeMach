@@ -26,6 +26,9 @@ struct vm_slot {
     uint64_t deadline,stamp;
 };
 struct vm_sched {
+#ifndef VM_TARGET_PI
+    unsigned next_ticket;
+#endif
     unsigned lock,active,peak,cpu_mask,steals,present;
     uint64_t clock;
     int current[VM_CPUS];
@@ -34,6 +37,7 @@ struct vm_sched {
     struct vm_proc proc[VM_PROCS];
     struct vm_port port[VM_PORTS];
 };
+#ifdef VM_TARGET_PI
 static inline void vm_lock(struct vm_sched *s) {
     while(__atomic_exchange_n(&s->lock,1,__ATOMIC_ACQUIRE))
         while(__atomic_load_n(&s->lock,__ATOMIC_RELAXED)){
@@ -43,6 +47,22 @@ static inline void vm_lock(struct vm_sched *s) {
         }
 }
 static inline void vm_unlock(struct vm_sched *s){__atomic_store_n(&s->lock,0,__ATOMIC_RELEASE);}
+#else
+/* Each vCPU waits for its own ticket. A polling core cannot repeatedly
+ * overtake the owner of the next runnable task. Both counters wrap. */
+static inline void vm_lock(struct vm_sched *s) {
+    unsigned ticket=__atomic_fetch_add(&s->next_ticket,1u,__ATOMIC_RELAXED);
+    while(__atomic_load_n(&s->lock,__ATOMIC_ACQUIRE)!=ticket){
+#if defined(__aarch64__)
+        __asm__ volatile("yield");
+#endif
+    }
+}
+static inline void vm_unlock(struct vm_sched *s){
+    unsigned ticket=__atomic_load_n(&s->lock,__ATOMIC_RELAXED);
+    __atomic_store_n(&s->lock,ticket+1u,__ATOMIC_RELEASE);
+}
+#endif
 /* The scheduler lock protects thread ownership, all run queues and IPC. */
 static inline void vm_init(struct vm_sched *s){
     *s=(struct vm_sched){.present=VM_ALL};
@@ -66,7 +86,9 @@ static inline int vm_claim(struct vm_sched *s,unsigned cpu){
     if(cpu>=VM_CPUS||!(s->present&(1u<<cpu))||s->current[cpu]!=-1)return -1;
     int best=-1;uint64_t score=0;
     /* Locality preference is small; age eventually beats base priority. */
-    for(unsigned q=0;q<VM_CPUS;q++)for(unsigned i=0;i<VM_THREADS;i++)if(s->runq[q]&(UINT64_C(1)<<i)){
+    for(unsigned q=0;q<VM_CPUS;q++)for(uint64_t ready=s->runq[q];ready;ready&=ready-1){
+        unsigned i=(unsigned)__builtin_ctzll(ready);
+        if(i>=VM_THREADS)continue;
         struct vm_slot *t=&s->thread[i];if(t->state!=READY||t->queued!=(int)q||t->owner!=-1||!(t->affinity&(1u<<cpu)))continue;
         unsigned priority=t->inherited>t->priority?t->inherited:t->priority;
         uint64_t p=s->clock-t->stamp+4*priority+(q==cpu?2:0);

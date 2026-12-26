@@ -3,7 +3,7 @@
 #include "dma.h"
 #include "virtio-mmio.h"
 #include "net.h"
-#define VNET_Q 4u
+#define VNET_Q 16u
 #define VNET_HEADER 12u /* Modern virtio-net header, no offloads or merged RX. */
 #define VNET_BUF (VNET_HEADER+VN_FRAME)
 struct vnet_avail {uint16_t flags,idx,ring[VNET_Q],event;};
@@ -25,7 +25,7 @@ static inline int vnet_reap_tx(struct vnet *n){struct vnet_ring *q=&n->queue->tx
 static inline int vnet_send(void *context,const uint8_t *frame,unsigned length){struct vnet *n=context;if(!n->queue||n->failed)return -19;if(length<14||length>VN_FRAME)return -22;if(vnet_reap_tx(n))return -5;unsigned i;for(i=0;i<VNET_Q;i++)if(!n->tx_busy[i])break;if(i==VNET_Q)return -11;
  struct vnet_ring *q=&n->queue->tx;uint8_t *data=q->data[i];for(unsigned j=0;j<VNET_HEADER;j++)data[j]=0;vn_copy(data+VNET_HEADER,frame,length);uint64_t bus;if(vk_dma_translate(&n->region,data,VNET_HEADER+length,&bus))return -5;
  q->desc[i]=(struct vdesc){bus,VNET_HEADER+length,0,0};n->tx_busy[i]=1;uint16_t at=q->avail.idx;q->avail.ring[at%VNET_Q]=(uint16_t)i;vmmio_barrier();q->avail.idx=at+1;vmmio_barrier();VMMIO(n->base,0x50)=1;return 0;}
-static inline void vnet_poll(struct vnet *n,struct vn_net *net){if(!n->queue||n->failed)return;if(vnet_reap_tx(n))return;struct vnet_ring *q=&n->queue->rx;uint16_t idx=q->used.idx;vmmio_barrier();if((uint16_t)(idx-n->rx_done)>VNET_Q){vnet_fail(n);return;}unsigned seen=0;while(n->rx_done!=idx){struct vused_elem u=q->used.ring[n->rx_done%VNET_Q];if(u.id>=VNET_Q||(seen&(1u<<u.id))||u.len<VNET_HEADER||u.len>VNET_BUF){vnet_fail(n);return;}seen|=1u<<u.id;const uint8_t *data=q->data[u.id];/* No checksum/gso features negotiated. */if(!data[0]&&!data[1])vn_receive(net,data+VNET_HEADER,u.len-VNET_HEADER);else net->dropped++;
+static inline void vnet_poll(struct vnet *n,void (*rx)(const uint8_t *,unsigned)){if(!n->queue||n->failed)return;if(vnet_reap_tx(n))return;struct vnet_ring *q=&n->queue->rx;uint16_t idx=q->used.idx;vmmio_barrier();if((uint16_t)(idx-n->rx_done)>VNET_Q){vnet_fail(n);return;}unsigned seen=0;while(n->rx_done!=idx){struct vused_elem u=q->used.ring[n->rx_done%VNET_Q];if(u.id>=VNET_Q||(seen&(1u<<u.id))||u.len<VNET_HEADER||u.len>VNET_BUF){vnet_fail(n);return;}seen|=1u<<u.id;const uint8_t *data=q->data[u.id];/* No checksum/gso features negotiated. */if(!data[0]&&!data[1])rx(data+VNET_HEADER,u.len-VNET_HEADER);else rx(NULL,0);
  uint16_t at=q->avail.idx;q->avail.ring[at%VNET_Q]=(uint16_t)u.id;vmmio_barrier();q->avail.idx=at+1;n->rx_done++;}
  if(seen){vmmio_barrier();VMMIO(n->base,0x50)=0;}vmmio_irq_ack(n->base);}
 static inline int vnet_shutdown(struct vnet *n,struct vk_dma_pool *pool){if(!n->queue)return 0;if(vmmio_reset(n->base))return -5;n->queue=0;return vk_dma_free(pool,&n->region);}
