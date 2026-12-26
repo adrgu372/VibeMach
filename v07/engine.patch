@@ -1,0 +1,509 @@
+diff --git a/browser-port/native/browser.cpp b/browser-port/native/browser.cpp
+index fde91e6..e05777b 100644
+--- a/browser-port/native/browser.cpp
++++ b/browser-port/native/browser.cpp
+@@ -16,6 +16,7 @@
+ #include "gradient-sampler.h"
+ #include "data-image.h"
+ #include "image-scale.h"
++#include "neon-span.h"
+ #include "image-queue.h"
+ #include "svg-lite.h"
+ #include "paint-layers.h"
+@@ -239,7 +240,8 @@ void fill_rect_dev(Clip c, int x0, int y0, int x1, int y1, uint32_t color, int r
+         }
+         for (int y = c.y0; y < c.y1; ++y) {
+             uint32_t* row = g_fb + (size_t)y * SCREEN_W;
+-            for (int x = c.x0; x < c.x1; ++x)
++            int first = c.x0 + vw_span(row + c.x0, c.x1 - c.x0, color);
++            for (int x = first; x < c.x1; ++x)
+                 row[x] = mix_rgb(row[x], color, alpha);
+         }
+         return;
+diff --git a/browser-port/native/build-browser.sh b/browser-port/native/build-browser.sh
+index 47858a8..28b13d0 100755
+--- a/browser-port/native/build-browser.sh
++++ b/browser-port/native/build-browser.sh
+@@ -69,7 +69,7 @@ for f in "$V"/src/gumbo/src/*.c; do
+ done
+ "${CROSS_COMPILE}ar" rcs "$OUT/liblitehtml.a" $LITE_CPP $GUMBO_CPP
+ python3 pack-bridge.py browser-bridge.js "$OUT/browser-bridge.inc"
+-if [ "$rebuild_lite" = 1 ] || newer "$OUT/browser.o" browser.cpp || newer "$OUT/browser.o" browser-controls.h || newer "$OUT/browser.o" js-budget.h || newer "$OUT/browser.o" web-http.h || newer "$OUT/browser.o" http-encoding.h || newer "$OUT/browser.o" gradient-sampler.h || newer "$OUT/browser.o" data-image.h || newer "$OUT/browser.o" svg-lite.h || newer "$OUT/browser.o" "$V/include/litehtml/document_container.h" || newer "$OUT/browser.o" mask-composite.h || newer "$OUT/browser.o" paint-layers.h || newer "$OUT/browser.o" select-ui.h || [ browser-bridge.js -nt "$OUT/browser.o" ] || [ "$OUT/browser-bridge.inc" -nt "$OUT/browser.o" ]; then
++if [ "$rebuild_lite" = 1 ] || newer "$OUT/browser.o" browser.cpp || newer "$OUT/browser.o" neon-span.h || newer "$OUT/browser.o" browser-controls.h || newer "$OUT/browser.o" js-budget.h || newer "$OUT/browser.o" web-http.h || newer "$OUT/browser.o" http-encoding.h || newer "$OUT/browser.o" gradient-sampler.h || newer "$OUT/browser.o" data-image.h || newer "$OUT/browser.o" svg-lite.h || newer "$OUT/browser.o" "$V/include/litehtml/document_container.h" || newer "$OUT/browser.o" mask-composite.h || newer "$OUT/browser.o" paint-layers.h || newer "$OUT/browser.o" select-ui.h || [ browser-bridge.js -nt "$OUT/browser.o" ] || [ "$OUT/browser-bridge.inc" -nt "$OUT/browser.o" ]; then
+     ../sdk/vmcxx.py -O2 -std=c++17 -DLITEHTML_ENABLE_PERF -Wno-user-defined-literals -Wno-invalid-offsetof \
+         -Wno-unknown-warning-option $(printf '%s\n' "-I$V/include" "-I$V/include/litehtml" "-I$V/src" "-I$V/src/gumbo/src" "-I$OUT" "-I$DEPS" "-I$DEPS/curl" "-I$DEPS/tls/include" "-I$DEPS/freetype/include" "-I$DEPS/harfbuzz") \
+         -c browser.cpp -o "$OUT/browser.o"
+diff --git a/browser-port/native/neon-span.h b/browser-port/native/neon-span.h
+new file mode 100644
+index 0000000..8b7ebfd
+--- /dev/null
++++ b/browser-port/native/neon-span.h
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: GPL-3.0-only
++#pragma once
++#include <stdint.h>
++#if defined(__ARM_NEON) && !defined(VIBEWEB_SCALAR)
++#include <arm_neon.h>
++// Eight XRGB8888 pixels. The rounded quotient is exact for 0..65025.
++static inline uint8x8_t vw_channel(uint8x8_t old, uint8_t src, uint8_t a)
++{
++    uint16x8_t v = vmull_u8(old, vdup_n_u8(255-a));
++    v = vaddq_u16(v, vdupq_n_u16(src*a+128));
++    return vshrn_n_u16(vaddq_u16(v, vshrq_n_u16(v,8)),8);
++}
++#endif
++static inline int vw_span(uint32_t *p, int count, uint32_t color)
++{
++    int i=0;
++#if defined(__ARM_NEON) && !defined(VIBEWEB_SCALAR)
++    for (; i+8<=count; i+=8) {
++        uint8_t *base=(uint8_t *)(p+i);
++        uint8x8x4_t px=vld4_u8(base);
++        for (int c=0;c<3;c++)
++            px.val[c]=vw_channel(px.val[c],color>>(8*c),color>>24);
++        px.val[3]=vdup_n_u8(255);
++        vst4_u8(base,px);
++    }
++#else
++    (void)p; (void)count; (void)color;
++#endif
++    return i;
++}
+diff --git a/browser-port/sdk/test-elf-qemu.py b/browser-port/sdk/test-elf-qemu.py
+index 118a096..6a1f4e1 100755
+--- a/browser-port/sdk/test-elf-qemu.py
++++ b/browser-port/sdk/test-elf-qemu.py
+@@ -72,7 +72,7 @@ def main():
+         subprocess.run(['e2fsck', '-fn', str(disk)], check=True)
+         command = [args.qemu, '-accel', 'tcg,thread=multi', '-M',
+                    'virt,gic-version=2,secure=off,virtualization=off',
+-                   '-cpu', 'cortex-a53', '-smp', '4', '-m', '512M',
++                   '-cpu', 'cortex-a53', '-smp', os.environ.get('VM_TEST_CPUS','4'), '-m', '512M',
+                    '-display', 'none', '-serial', 'stdio', '-monitor', 'none',
+                    '-global', 'virtio-mmio.force-legacy=false', '-device',
+                    'virtio-rng-device', '-netdev', 'user,id=vn0', '-device',
+diff --git a/build-cssfix-kernel.sh b/build-cssfix-kernel.sh
+index 83b5fe5..7caf79c 100755
+--- a/build-cssfix-kernel.sh
++++ b/build-cssfix-kernel.sh
+@@ -17,7 +17,7 @@ case "${VM_TEST:-}" in
+ esac
+ "$CC" $flags -I"$K" -I"$K/abi" -c "$K/worker.S" -o "$OUT/worker.o"
+ "$LD" -nostdlib -T "$K/abi/user.ld" -z max-page-size=4096 "$OUT/worker.o" -o "$OUT/worker.elf"
+-sed -e "s|build/services-qemu/worker.elf|$OUT/worker.elf|g" -e "s|build/services-qemu/initramfs.vrf|$(pwd)/developer-full/initramfs.vrf|g" "$K/payload.S" > "$OUT/payload.S"
++sed -e "s|build/services-qemu/worker.elf|$OUT/worker.elf|g" -e "s|build/services-qemu/initramfs.vrf|${VM_RAMFS:-$(pwd)/developer-full/initramfs.vrf}|g" "$K/payload.S" > "$OUT/payload.S"
+ if [ -n "${VIBEBIOS_OBJECT:-}" ]; then
+     BIOS=$(realpath "$VIBEBIOS_OBJECT")
+     test -f "$BIOS"
+diff --git a/build-pi-browser.sh b/build-pi-browser.sh
+index 77794b4..e4a80fb 100755
+--- a/build-pi-browser.sh
++++ b/build-pi-browser.sh
+@@ -37,7 +37,8 @@ def replace(src,dst,repls):
+     assert pos==len(d)
+     for k,v in seen.items(): assert v==1,(k,v)
+     pathlib.Path(dst).write_bytes(out)
+-base=root/'developer-full/initramfs.vrf'
++import os
++base=pathlib.Path(os.environ.get("VM_RAMFS") or root/'developer-full/initramfs.vrf')
+ step=w/'initramfs-step.vrf'
+ replace(base,step,{'/bin/desktop':root/'source/qemu/build/services-qemu/app-desktop-pi.elf'})
+ replace(step,w/'initramfs-step2.vrf',{'/bin/sh':root/'source/qemu/build/services-qemu/app-sh.elf'})
+diff --git a/source/qemu/native/services-qemu/abi/thread_calls.h b/source/qemu/native/services-qemu/abi/thread_calls.h
+index 05c6e67..30ef230 100644
+--- a/source/qemu/native/services-qemu/abi/thread_calls.h
++++ b/source/qemu/native/services-qemu/abi/thread_calls.h
+@@ -5,7 +5,9 @@
+ enum vm_thread_call {
+     VM_SYS_THREAD_CLONE=187,VM_SYS_THREAD_GETTID=188,VM_SYS_THREAD_SETTID=189,
+     VM_SYS_THREAD_EXIT=190,VM_SYS_THREAD_EXIT_GROUP=191,VM_SYS_THREAD_SIGNAL=192,
+-    VM_SYS_THREAD_YIELD=193,VM_SYS_FUTEX_WAIT_LOCAL=194,VM_SYS_FUTEX_WAKE_LOCAL=195
++    VM_SYS_THREAD_YIELD=193,VM_SYS_FUTEX_WAIT_LOCAL=194,VM_SYS_FUTEX_WAKE_LOCAL=195,
++    VM_SYS_CPU=225, VM_SYS_GET_AFFINITY=226, VM_SYS_SET_AFFINITY=227,
++    VM_SYS_IDENTITY=228, VM_SYS_LOGIN=229
+ };
+ /* Exactly the musl 1.2.5 AArch64 pthread clone profile. No generic clone. */
+ #define VM_THREAD_CLONE_FLAGS UINT64_C(0x7d0f00)
+diff --git a/source/qemu/native/services-qemu/apps/session.c b/source/qemu/native/services-qemu/apps/session.c
+new file mode 100644
+index 0000000..2ab4582
+--- /dev/null
++++ b/source/qemu/native/services-qemu/apps/session.c
+@@ -0,0 +1,13 @@
++// SPDX-License-Identifier: GPL-3.0-only
++#include "lib.h"
++#include "abi/audio_calls.h"
++// Login already committed credentials. Avoid the developer init's disk write tests.
++void _start(void){
++    if(call(VM_SYS_DESKTOP_AUTO,0,0,0)==1){
++        long h=spawn("/bin/desktop");
++        if(h>=0&&wait(h)==0)exit(0);
++        print("Desktop unavailable, using console\n");
++    }
++    long h=spawn("/bin/sh");
++    exit(h<0||wait(h)!=0);
++}
+diff --git a/source/qemu/native/services-qemu/main.c b/source/qemu/native/services-qemu/main.c
+index a97ed79..ee94821 100644
+--- a/source/qemu/native/services-qemu/main.c
++++ b/source/qemu/native/services-qemu/main.c
+@@ -177,6 +177,8 @@ static struct vf_table fds[VM_PROCS];
+ static struct pf_state posix_fds;
+ static char cwd[VM_PROCS][VF_PATH];
+ static unsigned proc_caps[VM_PROCS];
++static unsigned proc_uid[VM_PROCS];
++static int login_pending,account_mode;
+ static unsigned proc_umask[VM_PROCS];
+ /* Serialized by the filesystem worker, retained across its disk waits. */
+ static struct vm_launch_data launch_data;
+@@ -1319,7 +1321,7 @@ static int64_t thread_clone(unsigned caller,uint64_t ptr,unsigned cpu){
+     if(i==VM_THREADS)return -11;
+     unsigned leader=proc_leader(p);if(leader==VM_THREADS)return -3;
+     if(life_open(&life[i],leader,2))return -11;
+-    reset_slot(i,p);memset(&threads[i],0,sizeof(threads[i]));
++    reset_slot(i,p);sched.thread[i].affinity=sched.thread[caller].affinity;memset(&threads[i],0,sizeof(threads[i]));
+     unsigned tid=VM_TID_BASE+life[i].generation*VM_THREADS+i;
+     posix_tid[i]=tid;clear_tid[i]=r.ctid;
+     threads[i].ctx.c.pc=r.entry;threads[i].ctx.c.sp=r.stack;threads[i].ctx.c.pstate=0x340;
+@@ -1374,7 +1376,7 @@ static void stdio_inherit(unsigned pp,unsigned p){
+         if(rc<0)fail("spawn stdio inheritance");
+     }
+ }
+-static int file_permission(unsigned,unsigned);
++static int file_permission(unsigned,unsigned,unsigned);
+ static int file_elf(unsigned i,unsigned p,const struct vf_node *v){if(v->type!=VF_REG)return -8;return load_elf(i,p,0,0,i+1,v->data,v->size)?-8:0;}
+ static int64_t spawn_file(unsigned caller,const char *path,uint64_t output,uint64_t port,unsigned pty,uint64_t request,struct vm_spawn_plan *plan){
+     unsigned pp=sched.thread[caller].proc;
+@@ -1394,7 +1396,7 @@ static int64_t spawn_file(unsigned caller,const char *path,uint64_t output,uint6
+     int idx=vf_lookup(&vfs,path);if(idx<0)return idx;
+     const struct vf_node *v=&vfs.node[idx];uint8_t *perm=elf_plan_scratch;uint64_t entry;unsigned ext;
+     if(v->type!=VF_REG)return -8;
+-    int access=file_permission((unsigned)idx,VF_READ);if(access)return access;
++    int access=file_permission(pp,(unsigned)idx,VF_READ);if(access)return access;
+     const unsigned char *data=v->data;
+     if(disk.inode[idx]){if(txn.failed)return -5;if(v->size>sizeof(disk_elf))return -27;int rc=storage_read(&disk,(unsigned)idx,0,disk_elf,v->size);if(rc)return rc;data=disk_elf;}
+     if (!data) return -8;
+@@ -1421,7 +1423,7 @@ static int64_t spawn_file(unsigned caller,const char *path,uint64_t output,uint6
+         if(!pty&&inherit_session){unsigned parent_leader=proc_leader(pp);if(parent_leader<VM_THREADS){vx[i].sid=vx[parent_leader].sid;vx[i].pgid=vx[parent_leader].pgid;}}
+     }
+     if(load_elf(i,p,0,0,i+1,data,v->size))fail("file ELF load");
+-    launch_stack(i);proc_caps[p]=proc_caps[pp];proc_umask[p]=proc_umask[pp];
++    sched.thread[i].affinity=sched.thread[caller].affinity;launch_stack(i);proc_uid[p]=proc_uid[pp];proc_caps[p]=proc_caps[pp];proc_umask[p]=proc_umask[pp];
+     if(plan){
+         memset(&fds[p],0,sizeof(fds[p]));
+         spawn_plan_install(plan,&posix_fds,&fds[p],p);
+@@ -1503,7 +1505,7 @@ static int64_t posix_fork(unsigned parent){
+     for(unsigned f=0;f<VF_FDS;f++)if(fds[pp].fd[f].node){
+         if(pf_dup(&posix_fds,&services,&fds[pp],&fds[p],pp,p,f,f,posix_fds.slots[pp][f].cloexec)<0)fail("fork fd preflight");
+     }
+-    vf_copy(cwd[p],cwd[pp]);proc_caps[p]=proc_caps[pp];proc_umask[p]=proc_umask[pp];stack_no[i]=0;
++    sched.thread[i].affinity=sched.thread[parent].affinity;vf_copy(cwd[p],cwd[pp]);proc_uid[p]=proc_uid[pp];proc_caps[p]=proc_caps[pp];proc_umask[p]=proc_umask[pp];stack_no[i]=0;
+     vx_reset_process(p);vx_clone(i,parent);memset(&threads[i],0,sizeof(threads[i]));threads[i].ctx=threads[parent].ctx;threads[i].ctx.c.x[0]=0;
+     asm volatile("dsb ish; ic ialluis; dsb ish; isb":::"memory");enqueue(i);return p+1;
+ }
+@@ -1517,7 +1519,7 @@ static int64_t posix_exec(unsigned i,uint64_t address,uint64_t request){
+     rc=launch_request(p,request,path);if(rc)return rc;if(launch_data.flags)return -22;
+     int idx=vf_lookup(&vfs,path);if(idx<0)return idx;
+     const struct vf_node *v=&vfs.node[idx];if(v->type!=VF_REG)return -8;
+-    int access=file_permission((unsigned)idx,VF_READ);if(access)return access;
++    int access=file_permission(p,(unsigned)idx,VF_READ);if(access)return access;
+     const unsigned char *data=v->data;
+     if(disk.inode[idx]){
+         if(txn.failed)return -5;if(v->size>sizeof(disk_elf))return -27;
+@@ -1804,11 +1806,11 @@ static int64_t local_control(unsigned p,unsigned op,uint64_t a,uint64_t b,uint64
+     if(op==VM_SYS_LOCAL_BIND||op==VM_SYS_LOCAL_CONNECT){
+         if(side)return -22;
+         if(user_check(p,b,sizeof(addr),0))return -14;user_copy(p,b,&addr,sizeof(addr),0);
+-        return op==VM_SYS_LOCAL_BIND?sl_bind(services.sockets,id,&addr):sl_connect_cred(services.sockets,id,&addr,(struct vm_peercred){(int32_t)p+1,1000,1000});
++        return op==VM_SYS_LOCAL_BIND?sl_bind(services.sockets,id,&addr):sl_connect_cred(services.sockets,id,&addr,(struct vm_peercred){(int32_t)p+1,proc_uid[p],proc_uid[p]});
+     }
+     if(op==VM_SYS_LOCAL_LISTEN){
+         if(side||b>INT32_MAX)return -22;int r=sl_listen(q,(unsigned)b);
+-        if(!r)q->identity[0]=(struct vm_peercred){(int32_t)p+1,1000,1000};
++        if(!r)q->identity[0]=(struct vm_peercred){(int32_t)p+1,proc_uid[p],proc_uid[p]};
+         return r;
+     }
+     if(op==VM_SYS_LOCAL_PEERCRED){
+@@ -1900,9 +1902,9 @@ static void fs_clock_stamp(void) {
+ static int file_stat(unsigned proc, unsigned node, uint64_t dest) {
+     if (user_check(proc, dest, sizeof(struct vm_stat), 1)) return -14;
+     struct vm_stat info = { .inode = node + 1, .links = 1 };
+-    if (sv_ismemory(node + 1)) {struct sm_file *m=sv_memory_get(&services,node+1);info.mode=0100600;info.uid=1000;info.gid=1000;info.size=m->size;info.blocks=(uint64_t)m->pages*8;}
+-    else if (sv_isnotify(node+1)) {info.mode=0600;info.uid=1000;info.gid=1000;}
+-    else if (sv_issocket(node + 1)||sv_isnetfd(node+1)) {info.mode=0140600;info.uid=1000;info.gid=1000;}
++    if (sv_ismemory(node + 1)) {struct sm_file *m=sv_memory_get(&services,node+1);info.mode=0100600;info.uid=proc_uid[proc];info.gid=proc_uid[proc];info.size=m->size;info.blocks=(uint64_t)m->pages*8;}
++    else if (sv_isnotify(node+1)) {info.mode=0600;info.uid=proc_uid[proc];info.gid=proc_uid[proc];}
++    else if (sv_issocket(node + 1)||sv_isnetfd(node+1)) {info.mode=0140600;info.uid=proc_uid[proc];info.gid=proc_uid[proc];}
+     else if (sv_ispty(node + 1)) {info.mode=0020600;info.size=0;}
+     else if (sv_ispipe(node + 1)) {
+         struct sv_pipe *pipe = sv_pipe_get(&services, node + 1);
+@@ -1933,12 +1935,14 @@ static int file_stat(unsigned proc, unsigned node, uint64_t dest) {
+ /* POSIX-created regular files are owned by the single guest account (1000).
+  * Pre-existing root-owned fixtures keep native capability access; this is not
+  * a multi-user credential model. Existing descriptors retain open rights. */
+-static int file_permission(unsigned node,unsigned flags){
++static int file_permission(unsigned proc,unsigned node,unsigned flags){
++    if(account_mode&&proc_uid[proc]&&(int)node==vf_lookup(&vfs,"/sbin/init"))return -13;
+     if(node>=VF_NODES||!disk.inode[node]||vfs.node[node].type!=VF_REG)return 0;
+     if(txn.failed)return -5;
+     struct ex_inode inode;int r=ex_inode_get(&disk.fs,disk.inode[node],&inode);if(r)return r;
+-    if(inode.uid==0)return 0; /* historical native root-owned data */
+-    unsigned bits=inode.mode>>(inode.uid==1000?6:inode.gid==1000?3:0);
++    unsigned uid=proc_uid[proc];
++    if(!uid||(!account_mode&&!inode.uid))return 0;
++    unsigned bits=inode.mode>>(inode.uid==uid?6:inode.gid==uid?3:0);
+     if(((flags&VF_READ)&&!(bits&4))||((flags&VF_WRITE)&&!(bits&2)))return -13;
+     return 0;
+ }
+@@ -1954,7 +1958,7 @@ static int file_open_raw(unsigned proc, const char *path, uint64_t flags) {
+ 
+ static int file_open(unsigned proc,const char *path,uint64_t flags){
+     int node=vf_lookup(&vfs,path);if(node<0)return node;
+-    int r=file_permission((unsigned)node,(unsigned)flags);return r?r:file_open_raw(proc,path,flags);
++    int r=file_permission(proc,(unsigned)node,(unsigned)flags);return r?r:file_open_raw(proc,path,flags);
+ }
+ static int file_write(unsigned proc, struct vf_fd *fd, uint64_t src, unsigned count) {
+     unsigned node = fd->node - 1;
+@@ -2052,10 +2056,10 @@ static int file_open_compat(unsigned p,uint64_t address,uint64_t flags,uint64_t
+         if((flags&VM_O_CREATE)&&(flags&VM_O_EXCL))return -17;
+         if(vfs.node[node].type==VF_LNK)return -40;
+         if((flags&VM_O_DIRECTORY)&&vfs.node[node].type!=VF_DIR)return -20;
+-        rc=file_permission((unsigned)node,rw);if(rc)return rc;
++        rc=file_permission(p,(unsigned)node,rw);if(rc)return rc;
+     }else{
+         if(!(flags&VM_O_CREATE))return node;
+-        fs_clock_stamp();rc=md_operation_mode(&txn,&disk,&vfs,&persistent,MD_CREATE,path,0,0,0,(unsigned)mode&~proc_umask[p],1000);
++        fs_clock_stamp();rc=md_operation_mode(&txn,&disk,&vfs,&persistent,MD_CREATE,path,0,0,0,(unsigned)mode&~proc_umask[p],proc_uid[p]);
+         if(rc)return rc;
+         node=vf_lookup(&vfs,path);if(node<0)return -5;
+     }
+@@ -2077,7 +2081,7 @@ static int64_t file_syscall_inner(unsigned i,uint64_t op,uint64_t a,uint64_t b,u
+         int n;
+         if(c){struct vf_fd *d=a<VF_FDS?vf_get(t,(unsigned)a,0):0;if(!d)return -9;if(d->node>VF_NODES)return -95;n=(int)d->node-1;}
+         else{int rc=user_path(p,a,path);if(rc)return rc;n=vf_lookup(&vfs,path);if(n<0)return n;}
+-        fs_clock_stamp();return md_chmod(&txn,&disk,&vfs,&persistent,(unsigned)n,(unsigned)b);
++        fs_clock_stamp();return md_chmod_as(proc_uid[p],&txn,&disk,&vfs,&persistent,(unsigned)n,(unsigned)b);
+     }
+     if (op == VM_SYS_MOUNT_DISK) return (proc_caps[p]&VM_CAP_MOUNT)&&(proc_caps[p]&VM_CAP_DISK_WRITE)?fs_mount_control(a):-13;
+     if(!(proc_caps[p]&VM_CAP_DISK_WRITE)){
+@@ -2103,7 +2107,7 @@ static int64_t file_syscall_inner(unsigned i,uint64_t op,uint64_t a,uint64_t b,u
+     }
+     if(op==VM_SYS_CHDIR){int rc=user_path(p,a,path);if(rc)return rc;int n=vf_lookup(&vfs,path);if(n<0)return n;if(txn.failed&&disk.inode[n])return -5;if(vfs.node[n].type!=VF_DIR)return -20;vf_copy(cwd[p],path);return 0;}
+     if(op==VM_SYS_GETCWD){unsigned n=vf_len(cwd[p])+1;if(b<n)return -34;if(user_check(p,a,n,1))return -14;user_copy(p,a,cwd[p],n,1);return n;}
+-    if(op==VM_SYS_SYMLINK){char target[VF_PATH];int rc=user_string(p,a,target);if(rc)return rc;rc=user_path_mode(p,b,path,0,1);if(rc)return rc;fs_clock_stamp();return md_operation(&txn,&disk,&vfs,&persistent,MD_SYMLINK,path,0,(const unsigned char*)target,vf_len(target));}
++    if(op==VM_SYS_SYMLINK){char target[VF_PATH];int rc=user_string(p,a,target);if(rc)return rc;rc=user_path_mode(p,b,path,0,1);if(rc)return rc;fs_clock_stamp();return md_operation_mode(&txn,&disk,&vfs,&persistent,MD_SYMLINK,path,0,(const unsigned char*)target,vf_len(target),0777,proc_uid[p]);}
+     if(op==VM_SYS_READLINK){int rc=user_path_mode(p,a,path,0,0);if(rc)return rc;int n=vf_lookup(&vfs,path);if(n<0)return n;if(txn.failed&&disk.inode[n])return -5;if(vfs.node[n].type!=VF_LNK)return -22;unsigned len=vf_len(vfs.node[n].link);if(c<len)len=(unsigned)c;if(user_check(p,b,len,1))return -14;user_copy(p,b,vfs.node[n].link,len,1);return len;}
+     if (op == VM_SYS_STAT || op == VM_SYS_LSTAT) {
+         int result = user_path_mode(p, a, path, op==VM_SYS_STAT, 0);
+@@ -2131,6 +2135,13 @@ static int64_t file_syscall_inner(unsigned i,uint64_t op,uint64_t a,uint64_t b,u
+     if (op == VM_SYS_FDATASYNC) op = 51;
+     if((op>=52&&op<=59)||op==VM_SYS_LINK){
+         int rc=user_path_mode(p,a,path,op==56||op==58||op==59,op==52||op==53);if(rc)return rc;char other[VF_PATH]={0};unsigned kind=op==VM_SYS_LINK?MD_LINK:(unsigned)(op-52),len=0;int idx=vf_lookup(&vfs,path);
++        if(account_mode&&proc_uid[p]&&idx>=0&&disk.inode[idx]&&
++           (op==54||op==55||op==57||op==VM_SYS_LINK)){
++            struct ex_inode original;
++            rc=ex_inode_get(&disk.fs,disk.inode[idx],&original);
++            if(rc)return rc;
++            if(original.uid!=proc_uid[p])return -1;
++        }
+         int alias=-1;
+         if(op==54||op==55||op==58){
+             if(idx<0)return idx;
+@@ -2142,19 +2153,19 @@ static int64_t file_syscall_inner(unsigned i,uint64_t op,uint64_t a,uint64_t b,u
+                 if(op==58&&n&&n<=VF_NODES&&disk.inode[idx]&&disk.inode[n-1]==disk.inode[idx])return -16;
+             }
+         }
+-        if(op==58||op==59||op==56){if(idx<0)return idx;rc=file_permission((unsigned)idx,op==56?VF_READ:VF_WRITE);if(rc)return rc;}
++        if(op==58||op==59||op==56){if(idx<0)return idx;rc=file_permission(p,(unsigned)idx,op==56?VF_READ:VF_WRITE);if(rc)return rc;}
+         if(op==52||op==58){if(c>MD_LIMIT)return -22;len=(unsigned)c;if(len&&user_check(p,b,len,0))return -14;user_copy(p,b,md_io,len,0);}
+         if(op==56||op==57||op==VM_SYS_LINK){rc=user_path_mode(p,b,other,0,1);if(rc)return rc;}
+         if(op==56||op==59){
+             if(idx<0)return idx;if(vfs.node[idx].type!=VF_REG||!disk.inode[idx])return -22;
+             fs_clock_stamp();
+             if(op==59)return md_resize(&txn,&disk,&vfs,&persistent,(unsigned)idx,b);
+-            if(vfs.node[idx].size>MD_LIMIT)return md_copy_stream(&txn,&disk,&vfs,&persistent,(unsigned)idx,other,md_io);
++            if(vfs.node[idx].size>MD_LIMIT)return md_copy_stream_as(proc_uid[p],0644&~proc_umask[p],&txn,&disk,&vfs,&persistent,(unsigned)idx,other,md_io);
+             len=(unsigned)vfs.node[idx].size;if(len&&(rc=storage_read(&disk,(unsigned)idx,0,md_io,len)))return rc;
+         }
+         fs_clock_stamp();
+-        if(kind==MD_CREATE)rc=md_operation_mode(&txn,&disk,&vfs,&persistent,MD_CREATE,path,other,md_io,len,0644,1000);
+-        else if(kind==MD_MKDIR)rc=md_operation_mode(&txn,&disk,&vfs,&persistent,MD_MKDIR,path,other,md_io,len,0755,1000);
++        if(kind==MD_CREATE||kind==MD_COPY)rc=md_operation_mode(&txn,&disk,&vfs,&persistent,kind,path,other,md_io,len,0644&~proc_umask[p],proc_uid[p]);
++        else if(kind==MD_MKDIR)rc=md_operation_mode(&txn,&disk,&vfs,&persistent,MD_MKDIR,path,other,md_io,len,0755&~proc_umask[p],proc_uid[p]);
+         else rc=md_operation(&txn,&disk,&vfs,&persistent,kind,path,other,md_io,len);
+         if(!rc&&alias>=0){ /* surviving link: preserve open descriptor offsets */
+             for(unsigned q=0;q<VM_PROCS;q++)for(unsigned f=0;f<VF_FDS;f++)
+@@ -2786,9 +2797,43 @@ static void pi_radio_service(void){
+ #endif
+ static void tcp_seed_pool(void){if(network.iss_count>=4)return;unsigned listeners=0;for(unsigned j=0;j<VN_TCP_LISTENERS;j++)listeners+=network.listeners[j].owner!=0;if(!listeners)return;uint32_t v;int r=net_random((unsigned char*)&v,sizeof(v));if(r==(int)sizeof(v))network.iss_pool[network.iss_count++]=v;}
+ 
++/* Called with scheduler lock held. TIDs are scoped to this process. */
++static long thread_affinity(unsigned i,uint64_t tid,int set,unsigned mask){
++    unsigned p=sched.thread[i].proc;
++    if(!tid)tid=thread_tid(i);
++    for(unsigned j=0;j<VM_THREADS;j++){
++        struct vm_slot *slot=&sched.thread[j];
++        if(slot->proc!=p||slot->state==FREE||slot->state==DONE||slot->state==FAULT||
++           (j!=proc_leader(p)&&!is_posix_worker(j))||thread_tid(j)!=tid)continue;
++        if(!set)return slot->affinity&present_cpus;
++        mask&=present_cpus;
++        if(!mask)return -22;
++        slot->affinity=mask;
++        if(slot->queued>=0){
++            sched.runq[slot->queued]&=~(UINT64_C(1)<<j);
++            slot->queued=-1;
++            if(vm_ready(&sched,j))fail("affinity requeue");
++        }
++        ipi(present_cpus);
++        return 0;
++    }
++    return -3;
++}
+ static enum vm_state user_svc(unsigned i,uint64_t tick){
+     struct vm_slot *s=&sched.thread[i];uint64_t *x=threads[i].ctx.c.x,a=x[0];
+     switch(x[8]){
++        case VM_SYS_CPU:x[0]=s->owner;break;
++        case VM_SYS_GET_AFFINITY:case VM_SYS_SET_AFFINITY:
++            x[0]=thread_affinity(i,a,x[8]==VM_SYS_SET_AFFINITY,x[1]);break;
++        case VM_SYS_IDENTITY:x[0]=proc_uid[s->proc];break;
++        case VM_SYS_LOGIN:
++            /* Only the trusted RAMFS login program can commit a session, once. */
++            if(!login_pending||i||s->proc||vm_live[0]!=1||(a&&(a<1000||a>65534))){
++                x[0]=(uint64_t)-1;break;
++            }
++            login_pending=0;proc_uid[0]=(unsigned)a;
++            if(a){proc_caps[0]&=~VM_CAP_MOUNT;proc_umask[0]=077;}
++            x[0]=0;break;
+         case VM_SYS_THREAD_GETTID:x[0]=thread_tid(i);break;
+         case VM_SYS_UMASK:x[0]=proc_umask[s->proc];proc_umask[s->proc]=(unsigned)a&0777;break;
+         case VM_SYS_THREAD_SIGNAL:x[0]=(uint64_t)(int64_t)thread_signal(i,a,x[1],x[2]);break;
+@@ -2882,7 +2927,7 @@ static enum vm_state user_svc(unsigned i,uint64_t tick){
+         case 6:if(!a||a>6000)x[0]=(uint64_t)-22;else{s->deadline=tick+a;return SLEEP;}break;
+         case 32:{int64_t rc=collect_child(i,a,1);if(rc==-11){life[i].waiting=a;s->wait_port=1;return JOIN_WAIT;}x[0]=(uint64_t)rc;break;}
+         case 60:{unsigned f[2];if(user_check(s->proc,a,sizeof(f),1)){x[0]=(uint64_t)-14;break;}int r=sv_pipe_new(&services,&fds[s->proc],f);if(!r)user_copy(s->proc,a,f,sizeof(f),1);x[0]=(uint64_t)r;break;}
+-        case VM_SYS_POSIX_SOCKETPAIR:case VM_SYS_POSIX_PIPE2:{unsigned f[2];if(x[1]&~(uint64_t)(VM_O_CLOEXEC|VM_O_NONBLOCK)){x[0]=(uint64_t)-22;break;}if(user_check(s->proc,a,sizeof(f),1)){x[0]=(uint64_t)-14;break;}int r=x[8]==VM_SYS_POSIX_SOCKETPAIR?sv_socketpair(&services,&fds[s->proc],f):sv_pipe_new(&services,&fds[s->proc],f);if(!r){if(x[8]==VM_SYS_POSIX_SOCKETPAIR){struct sl_pair *sock=sv_socket_get(&services,fds[s->proc].fd[f[0]].node);sock->identity[0]=sock->identity[1]=(struct vm_peercred){(int32_t)s->proc+1,1000,1000};}for(unsigned j=0;j<2;j++){struct pf_ofd *o=pf_get(&posix_fds,&fds[s->proc],s->proc,f[j]);if(!o)fail("pipe description");o->nonblock=!!(x[1]&VM_O_NONBLOCK);posix_fds.slots[s->proc][f[j]].cloexec=!!(x[1]&VM_O_CLOEXEC);}user_copy(s->proc,a,f,sizeof(f),1);}x[0]=(uint64_t)r;break;}
++        case VM_SYS_POSIX_SOCKETPAIR:case VM_SYS_POSIX_PIPE2:{unsigned f[2];if(x[1]&~(uint64_t)(VM_O_CLOEXEC|VM_O_NONBLOCK)){x[0]=(uint64_t)-22;break;}if(user_check(s->proc,a,sizeof(f),1)){x[0]=(uint64_t)-14;break;}int r=x[8]==VM_SYS_POSIX_SOCKETPAIR?sv_socketpair(&services,&fds[s->proc],f):sv_pipe_new(&services,&fds[s->proc],f);if(!r){if(x[8]==VM_SYS_POSIX_SOCKETPAIR){struct sl_pair *sock=sv_socket_get(&services,fds[s->proc].fd[f[0]].node);sock->identity[0]=sock->identity[1]=(struct vm_peercred){(int32_t)s->proc+1,proc_uid[s->proc],proc_uid[s->proc]};}for(unsigned j=0;j<2;j++){struct pf_ofd *o=pf_get(&posix_fds,&fds[s->proc],s->proc,f[j]);if(!o)fail("pipe description");o->nonblock=!!(x[1]&VM_O_NONBLOCK);posix_fds.slots[s->proc][f[j]].cloexec=!!(x[1]&VM_O_CLOEXEC);}user_copy(s->proc,a,f,sizeof(f),1);}x[0]=(uint64_t)r;break;}
+         case VM_SYS_LOCAL_PEERCRED:case VM_SYS_LOCAL_CREATE:case VM_SYS_LOCAL_BIND:case VM_SYS_LOCAL_LISTEN:
+         case VM_SYS_LOCAL_CONNECT:case VM_SYS_LOCAL_ACCEPT:case VM_SYS_LOCAL_NAME:
+             x[0]=(uint64_t)local_control(s->proc,(unsigned)x[8],a,x[1],x[2]);break;
+@@ -3380,7 +3425,9 @@ static void start_userspace(void){
+ #endif
+     install_vpkg_aliases();
+     int idx=vf_lookup(&vfs,"/sbin/init");if(idx<0)fail("missing init");
+-    proc_busy[0]=1;sched.proc[0].threads=1;vm_live[0]=1;invalidate_asid(0);if(file_elf(0,0,&vfs.node[idx]))fail("init ELF");if(launch_request(0,0,"/sbin/init"))fail("init argv");launch_stack(0);vx_new(0);proc_caps[0]=VM_CAP_ALL;proc_umask[0]=022;stdio_open(0);enqueue(0);puts("[VFS] InitRAMFS mounted read-only; starting PID 1\n");ipi(present_cpus);
++    proc_busy[0]=1;sched.proc[0].threads=1;vm_live[0]=1;invalidate_asid(0);if(file_elf(0,0,&vfs.node[idx]))fail("init ELF");if(launch_request(0,0,"/sbin/init"))fail("init argv");launch_stack(0);vx_new(0);proc_uid[0]=1000;
++    account_mode=login_pending=vf_lookup(&vfs,"/sbin/session")>=0;
++    proc_caps[0]=VM_CAP_ALL;proc_umask[0]=022;stdio_open(0);enqueue(0);puts("[VFS] InitRAMFS mounted read-only; starting PID 1\n");ipi(present_cpus);
+ }
+ static void dispatch(unsigned cpu){
+     int first=1;
+diff --git a/source/qemu/native/services-qemu/metadata.h b/source/qemu/native/services-qemu/metadata.h
+index 064ef2f..cde96e2 100644
+--- a/source/qemu/native/services-qemu/metadata.h
++++ b/source/qemu/native/services-qemu/metadata.h
+@@ -182,7 +182,7 @@ static inline void md_ctime(struct transaction *t,unsigned char *r){
+  * Bounded atomic payload, single-block directories, regular rename
+  * without replacement, regular hardlinks, no directory rename. */
+ static inline int md_operation_mode(struct transaction *t,struct storage *s,struct vf_fs *v,struct persist *p,unsigned op,const char *path,const char *other,const unsigned char *data,unsigned len,unsigned mode,unsigned owner){
+-    if(owner>65535||mode>0777||(owner&&op!=MD_CREATE&&op!=MD_MKDIR))return -22;
++    if(owner>65535||mode>0777||(owner&&op!=MD_CREATE&&op!=MD_MKDIR&&op!=MD_COPY&&op!=MD_SYMLINK))return -22;
+     if(t->failed||p->failed)return -5;if(!t->enabled||!p->enabled)return -30;
+     if(op>MD_SYMLINK||len>MD_LIMIT)return -22;
+     if(op==MD_SYMLINK){if(!len||len>VF_SYMLINK_MAX||!data)return -22;for(unsigned i=0;i<len;i++)if(!data[i])return -22;}
+@@ -236,16 +236,19 @@ static inline int md_operation_mode(struct transaction *t,struct storage *s,stru
+ static inline int md_operation(struct transaction *t,struct storage *s,struct vf_fs *v,struct persist *p,unsigned op,const char *path,const char *other,const unsigned char *data,unsigned len){
+     return md_operation_mode(t,s,v,p,op,path,other,data,len,0644,0);
+ }
+-/* Single-user POSIX metadata operation, not a bypass for protected native files. */
+-static inline int md_chmod(struct transaction *t,struct storage *s,struct vf_fs *v,struct persist *p,unsigned node,unsigned mode){
++
++static inline int md_chmod_as(unsigned uid,struct transaction *t,struct storage *s,struct vf_fs *v,struct persist *p,unsigned node,unsigned mode){
+     if(mode>0777||node>=VF_NODES)return -22;
+     if(t->failed||p->failed)return -5;
+     if(!t->enabled||!p->enabled||!s->inode[node]||md_protected_inode(s,v,node))return -30;
+     struct ex_inode old;int rc=ex_inode_get(&s->fs,s->inode[node],&old);if(rc)return rc;
+-    if(old.uid!=1000)return -1;
++    if(uid&&old.uid!=uid)return -1;
+     if(v->node[node].type!=VF_REG)return -95;
+     rc=md_start(t,s,p);if(rc)return rc;
+     unsigned char *r=md_raw(t,s,s->inode[node]);if(!r)return -5;
+     tx_le16(r,(old.mode&0xf000)|mode);md_ctime(t,r);return md_finish(t,s,p);
+ }
++static inline int md_chmod(struct transaction *t,struct storage *s,struct vf_fs *v,struct persist *p,unsigned node,unsigned mode){
++    return md_chmod_as(1000,t,s,v,p,node,mode);
++}
+ #endif
+diff --git a/source/qemu/native/services-qemu/range-write.h b/source/qemu/native/services-qemu/range-write.h
+index dc1e117..be7e753 100644
+--- a/source/qemu/native/services-qemu/range-write.h
++++ b/source/qemu/native/services-qemu/range-write.h
+@@ -227,10 +227,10 @@ static inline int md_copy_visit(void *ctx,uint64_t logical,uint32_t block,unsign
+         rc=md_write_range(c->t,c->s,c->v,c->p,c->dest,off,c->buffer,n);if(rc)return rc;off+=n;
+     }return 0;
+ }
+-static inline int md_copy_stream(struct transaction *t,struct storage *s,struct vf_fs *v,struct persist *p,unsigned source,const char *dest,unsigned char *buffer){
++static inline int md_copy_stream_as(unsigned uid,unsigned mode,struct transaction *t,struct storage *s,struct vf_fs *v,struct persist *p,unsigned source,const char *dest,unsigned char *buffer){
+     if(source>=VF_NODES||!s->inode[source]||v->node[source].type!=VF_REG)return -22;
+     struct ex_inode inode;int rc=ex_inode_get(&s->fs,s->inode[source],&inode);if(rc)return rc;
+-    if((rc=md_operation(t,s,v,p,MD_CREATE,dest,0,buffer,0)))return rc;
++    if((rc=md_operation_mode(t,s,v,p,MD_CREATE,dest,0,buffer,0,mode,uid)))return rc;
+     int node=vf_lookup(v,dest);if(node<0)return md_fence(t,p,-5);
+     struct md_copy_ctx c={t,s,v,p,source,(unsigned)node,buffer,inode.size};unsigned char scratch[TX_BS];unsigned total;
+     rc=ex_walk_tree(&s->fs,inode.extent,inode.size,scratch,md_copy_visit,&c,&total);
+@@ -238,4 +238,7 @@ static inline int md_copy_stream(struct transaction *t,struct storage *s,struct
+     if(!t->failed&&!p->failed){int cleanup=md_operation(t,s,v,p,MD_UNLINK,dest,0,buffer,0);if(cleanup)return cleanup;}
+     return rc;
+ }
++static inline int md_copy_stream(struct transaction *t,struct storage *s,struct vf_fs *v,struct persist *p,unsigned source,const char *dest,unsigned char *buffer){
++    return md_copy_stream_as(0,0644,t,s,v,p,source,dest,buffer);
++}
+ #endif
+diff --git a/source/qemu/ports/musl/bridge.c b/source/qemu/ports/musl/bridge.c
+index 7dc5755..90ac03b 100644
+--- a/source/qemu/ports/musl/bridge.c
++++ b/source/qemu/ports/musl/bridge.c
+@@ -605,9 +605,10 @@ long __vibe_musl_syscall(long nr,long a,long b,long c,long d,long e,long f){
+         if((nr==439&&(d&~0x200L))||(c&~7L))return -95;
+         r=path_ok(a,b);if(r<0)return r;
+         struct vm_stat st={0};r=N(VM_SYS_STAT,b,PTR(&st),0);if(r<0)return r;
+-        unsigned bits=st.mode>>(st.uid==1000?6:st.gid==1000?3:0);
+-        if((c&2)&&!(st.uid==0?(st.mode&0222):(bits&2)))return -13;
+-        if((c&4)&&!(st.uid==0?(st.mode&0444):(bits&4)))return -13;
++        long uid=N(VM_SYS_IDENTITY,0,0,0);if(uid<0)return uid;
++        unsigned bits=st.mode>>(st.uid==uid?6:st.gid==uid?3:0);
++        if((c&2)&&uid&&!(bits&2))return -13;
++        if((c&4)&&uid&&!(bits&4))return -13;
+         /* Native loader accepts regular executable images without Unix x bits. */
+         if((c&1)&&((st.mode&0170000)!=0100000&&(st.mode&0170000)!=0040000))return -13;
+         return 0;
+@@ -656,6 +657,21 @@ long __vibe_musl_syscall(long nr,long a,long b,long c,long d,long e,long f){
+     case 96:return N(VM_SYS_THREAD_SETTID,a,0,0);
+     case 172:return N(2,0,0,0);
+     case 178:return N(VM_SYS_THREAD_GETTID,0,0,0);
++    case 122:case 123: { /* sched_{set,get}affinity */
++        if(b<=0||b>4096||(nr==123&&(b<8||b%8)))return -22;
++        r=prep(c,nr==123?8:1,nr==123);if(r<0)return r;
++        if(nr==122)return N(VM_SYS_SET_AFFINITY,a,*(unsigned char*)c,0);
++        r=N(VM_SYS_GET_AFFINITY,a,0,0);if(r<0)return r;
++        for(int i=0;i<8;i++)((unsigned char*)c)[i]=i?0:(unsigned char)r;
++        return 8;
++    }
++    case 168: /* getcpu */
++        if(a&&(r=prep(a,4,1))<0)return r;
++        if(b&&(r=prep(b,4,1))<0)return r;
++        r=N(VM_SYS_CPU,0,0,0);if(r<0)return r;
++        if(a)*(unsigned*)a=(unsigned)r;
++        if(b)*(unsigned*)b=0;
++        return 0;
+     case 124:return N(VM_SYS_THREAD_YIELD,0,0,0);
+     case 98:return futex_native(a,b,c,d,e);
+     case 101:return sleep_native(a,b);
+@@ -694,7 +710,7 @@ long __vibe_musl_syscall(long nr,long a,long b,long c,long d,long e,long f){
+         return N(VM_SIGWAIT,a,b,c);
+     case 138:r=prep(c,sizeof(struct vx_info),0);return r<0?r:N(VM_SYS_POSIX_KILL,(int)a,b,c);
+     case 154:case 155:case 156:case 157:return N(VM_GROUP,nr,a,b);
+-    case 174:case 175:case 176:case 177:return 1000; /* single user profile */
++    case 174:case 175:case 176:case 177:return N(VM_SYS_IDENTITY,0,0,0);
+     case 166:return N(VM_SYS_UMASK,a&0777,0,0);
+     case 173:return N(VM_SYS_POSIX_GETPPID,0,0,0);
+     case 198:{ /* socket */
