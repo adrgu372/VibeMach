@@ -19,6 +19,7 @@ if [[ -e out-0.7-plasma || -L out-0.7-plasma ]]; then
 fi
 (cd out-0.7 && sha256sum -c SHA256SUMS)
 bash "$here/platform.sh"
+bash "$here/audio.sh" --patch-only
 stage=$(mktemp -d "$PWD/.gui-XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 cp "$here"/{accounts.py,greeter_font.py,login.c,login-ui.h} "$stage/"

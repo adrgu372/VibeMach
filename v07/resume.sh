@@ -31,4 +31,5 @@ if [[ ! -e "$dest/v07/greeter_font.py" && ! -L "$dest/v07/greeter_font.py" ]]; t
 fi
 cmp v07/greeter_font.py "$dest/v07/greeter_font.py"
 (cd "$dest" && bash ../../v07/platform.sh)
+(cd "$dest" && bash ../../v07/audio.sh --patch-only)
 exec bash "$dest/v07/build.sh" "$@"
