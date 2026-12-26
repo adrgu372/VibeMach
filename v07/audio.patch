@@ -1,0 +1,105 @@
+--- a/build-pi-browser.sh
++++ b/build-pi-browser.sh
+@@ -48,2 +48,6 @@
+     PI_EXTRA_FLAGS="-DVM_SELFHOST=1 -DVM_PI_EPOCH=$(date +%s)" pi
++if [ -n "${VM_PI_KERNEL_ONLY:-}" ]; then
++    cp "$Q/build/pi/kernel8.img" "$VM_PI_KERNEL_ONLY"
++    exit 0
++fi
+ python3 - "$W" "$ROOT" "$VIBEAGENT_DIR" "$BASE_IMAGE" "$FW" "$W/pi.img" <<'PY'
+--- a/source/qemu/ports/pi/pi-audio.c
++++ b/source/qemu/ports/pi/pi-audio.c
+@@ -22,3 +22,5 @@
+ #define MAI_RESET ((1u<<0)|(1u<<1)|(1u<<2)|(1u<<9)|(1u<<15))
+-#define NBUF 12u
++#define NBUF 24u
++#define PRIME 12u
++static uint32_t first_us;
+ #define NSAMPLES (VM_AUDIO_FRAMES*2)
+@@ -99,2 +101,9 @@
+     }
++    /* Prepare new slots off-chain, including a terminating descriptor.
++       CPU0 services the chain under the same scheduler lock as submit. */
++    cb[slot]=(struct audio_cb){.ti=(1u<<3)|(1u<<6)|(1u<<8)|(17u<<16)|(1u<<26),
++        .src=bus(samples[slot]),.dst=0x7e808020u,.len=sizeof(samples[slot])};
++    clean(samples[slot],sizeof(samples[slot]));
++    clean(&cb[slot],sizeof(cb[slot]));
++    if(!count)first_us=hal_get_time_us();
+     count++;return 0;
+@@ -113,13 +122,28 @@
+         REG(dma_reg)=6;
++        if(count)first_us=hal_get_time_us();
+     }
+-    if(active||!count)return;
+-    /* Publish a complete immutable chain; queued slots cannot be reused
+-       until DMA reports completion. No interrupt handler needed. */
+-    active=count;
+-    for(unsigned i=0;i<active;i++){
+-        unsigned slot=(head+i)%NBUF,next=(slot+1)%NBUF;
+-        cb[slot]=(struct audio_cb){.ti=(1u<<3)|(1u<<6)|(1u<<8)|(17u<<16)|(1u<<26),
+-            .src=bus(samples[slot]),.dst=0x7e808020u,.len=sizeof(samples[slot]),.next=i+1<active?bus(&cb[next]):0};
+-        clean(samples[slot],sizeof(samples[slot]));clean(&cb[slot],sizeof(cb[slot]));
++    if(!count)return;
++    if(active){
++        /* CONBLK_AD names the current descriptor. Release only predecessors.
++           If the register is between descriptors, defer to the next poll. */
++        uint32_t current=REG(dma_reg+4);
++        unsigned done=0;
++        while(done<active && bus(&cb[(head+done)%NBUF])!=current)done++;
++        if(done==active)return;
++        head=(head+done)%NBUF;count-=done;active-=done;
++        if(count==active || active<3)return;
++    }else if(count<PRIME && (uint32_t)(hal_get_time_us()-first_us)<60000u){
++        return; /* bounded startup delay, including short sounds */
++    }
++    /* Build backwards, publishing the link from the old tail last.
++       Never modify the executing descriptor or its immediate successor.
++       The final zero link stops DMA safely if the producer stalls. */
++    for(unsigned i=count-1;i>0 && i>=active;i--){
++        unsigned slot=(head+i-1)%NBUF;
++        cb[slot].next=bus(&cb[(slot+1)%NBUF]);
++        clean(&cb[slot],sizeof(cb[slot]));
+     }
++    unsigned running=active;
++    active=count;
++    if(running)return;
+     if(!playing){REG(HDMI+0x2c4)&=~(1u<<25);REG(HD+0x14)=MAI_ENABLE;playing=1;}
+--- a/source/qemu/VibeDesktopKDE/modern_ui.h
++++ b/source/qemu/VibeDesktopKDE/modern_ui.h
+@@ -105,3 +105,5 @@
+ static void audio_msg(const char *s){cpstr(audio_message,sizeof(audio_message),s);window_damage(SETTINGS);window_damage(PLAYER);dock_damage();}
+-static void audio_stop(void){if(audio_fd>=0)vibe_close((unsigned)audio_fd);audio_fd=-1;audio_remaining=audio_total=tone_periods=0;audio_data_offset=0;audio_pending=audio_paused=0;audio_msg("Stopped (queued periods may finish)");}
++static unsigned wav_pos,wav_end,progress_periods;
++static unsigned char wav_buffer[4096];
++static void audio_stop(void){wav_pos=wav_end=progress_periods=0;if(audio_fd>=0)vibe_close((unsigned)audio_fd);audio_fd=-1;audio_remaining=audio_total=tone_periods=0;audio_data_offset=0;audio_pending=audio_paused=0;audio_msg("Stopped (queued periods may finish)");}
+ static void audio_test(void){if(desktop_native(VM_SYS_AUDIO_STATUS,0,0,0)!=1){audio_msg("No native audio device. See launcher audio options.");return;}tone_periods=36;tone_phase=0;audio_paused=0;audio_msg(audio_fd>=0?"Mixing WAV and 440 Hz test tone":"Playing 440 Hz test tone");}
+@@ -111,3 +113,21 @@
+ static void audio_file(const char *path){audio_stop();if(desktop_native(VM_SYS_AUDIO_STATUS,0,0,0)!=1){audio_msg("Audio device unavailable");return;}struct vm_stat st;unsigned char hdr[16];if(vibe_stat(path,&st)||(st.mode&0170000u)!=0100000u||st.size<44||st.size>0x7fffffffu){audio_msg("Not a supported WAV file");return;}long f=vibe_open(path,VM_O_READ);if(f<0){audio_msg("Cannot open WAV");return;}uint64_t end=st.size,at=12;int fmt=0;if(exact_read((unsigned)f,hdr,12)||memcmp(hdr,"RIFF",4)||memcmp(hdr+8,"WAVE",4)||le32(hdr+4)<36||(uint64_t)le32(hdr+4)+8>end)goto bad;end=(uint64_t)le32(hdr+4)+8;for(unsigned chunks=0;chunks<128&&at+8<=end;chunks++){if(exact_read((unsigned)f,hdr,8))goto bad;unsigned n=le32(hdr+4);at+=8;uint64_t next=at+(uint64_t)n+(n&1u);if(next>end)goto bad;if(!memcmp(hdr,"fmt ",4)){if(n<16||exact_read((unsigned)f,hdr,16)||le16(hdr)!=1||le16(hdr+2)!=2||le32(hdr+4)!=48000||le16(hdr+12)!=4||le16(hdr+14)!=16)goto bad;fmt=1;}else if(!memcmp(hdr,"data",4)){if(!fmt||!n||(n&3))goto bad;audio_fd=f;audio_data_offset=at;audio_remaining=audio_total=n;audio_msg("Playing WAV: PCM 48 kHz stereo S16LE");return;}if(desktop_native(44,(uint64_t)f,next,0)!=(long)next)goto bad;at=next;}bad:vibe_close((unsigned)f);audio_msg("WAV must be PCM, 48 kHz, stereo, 16-bit");}
+-static void audio_tick(void){if(audio_paused||(!audio_pending&&!tone_periods&&audio_fd<0))return;for(unsigned k=0;k<4;k++){if(!audio_pending){memset(pcm,0,sizeof(pcm));if(audio_fd>=0&&audio_remaining){unsigned n=audio_remaining>VM_AUDIO_BYTES?VM_AUDIO_BYTES:audio_remaining;if(exact_read((unsigned)audio_fd,pcm,n)){audio_stop();audio_msg("WAV read failed");return;}audio_remaining-=n;if(!audio_remaining){vibe_close((unsigned)audio_fd);audio_fd=-1;}window_damage(SETTINGS);window_damage(PLAYER);}else if(!tone_periods)return;for(unsigned i=0;i<VM_AUDIO_FRAMES;i++){int16_t tone=0;if(tone_periods){tone_phase=(tone_phase+440)%48000;int v=(tone_phase<24000?(int)tone_phase:48000-(int)tone_phase)*2-24000;tone=(int16_t)(v/5);}pcm[2*i]=pcm_mix_sample(pcm[2*i],tone,music_volume,effects_volume,muted?0:(unsigned)volume);pcm[2*i+1]=pcm_mix_sample(pcm[2*i+1],tone,music_volume,effects_volume,muted?0:(unsigned)volume);}if(tone_periods)tone_periods--;audio_pending=1;}long r=desktop_native(VM_SYS_AUDIO_WRITE,(uintptr_t)pcm,sizeof(pcm),0);if(r==-11)return;if(r){audio_stop();audio_msg("Audio output failed");return;}audio_pending=0;if(!tone_periods&&audio_fd<0){audio_msg("Playback submitted; final periods draining");return;}}}
++/* Read at most one native 4 KiB request at a time. audio_remaining
++   includes buffered bytes, so seek and progress use playback offsets. */
++static int wav_read(unsigned n){
++    unsigned copied=0;
++    while(copied<n){
++        if(wav_pos==wav_end){
++            wav_end=audio_remaining-copied;
++            if(wav_end>sizeof wav_buffer)wav_end=sizeof wav_buffer;
++            wav_pos=0;
++            if(!wav_end||exact_read((unsigned)audio_fd,wav_buffer,wav_end))return -1;
++        }
++        unsigned take=wav_end-wav_pos;
++        if(take>n-copied)take=n-copied;
++        memcpy((unsigned char*)pcm+copied,wav_buffer+wav_pos,take);
++        copied+=take;wav_pos+=take;
++    }
++    return 0;
++}
++static void audio_tick(void){if(audio_paused||(!audio_pending&&!tone_periods&&audio_fd<0))return;for(unsigned k=0;k<8;k++){if(!audio_pending){memset(pcm,0,sizeof(pcm));if(audio_fd>=0&&audio_remaining){unsigned n=audio_remaining>VM_AUDIO_BYTES?VM_AUDIO_BYTES:audio_remaining;if(wav_read(n)){audio_stop();audio_msg("WAV read failed");return;}audio_remaining-=n;if(!audio_remaining){vibe_close((unsigned)audio_fd);audio_fd=-1;}if(++progress_periods>=10||!audio_remaining){progress_periods=0;window_damage(SETTINGS);window_damage(PLAYER);}}else if(!tone_periods)return;for(unsigned i=0;i<VM_AUDIO_FRAMES;i++){int16_t tone=0;if(tone_periods){tone_phase=(tone_phase+440)%48000;int v=(tone_phase<24000?(int)tone_phase:48000-(int)tone_phase)*2-24000;tone=(int16_t)(v/5);}pcm[2*i]=pcm_mix_sample(pcm[2*i],tone,music_volume,effects_volume,muted?0:(unsigned)volume);pcm[2*i+1]=pcm_mix_sample(pcm[2*i+1],tone,music_volume,effects_volume,muted?0:(unsigned)volume);}if(tone_periods)tone_periods--;audio_pending=1;}long r=desktop_native(VM_SYS_AUDIO_WRITE,(uintptr_t)pcm,sizeof(pcm),0);if(r==-11)return;if(r){audio_stop();audio_msg("Audio output failed");return;}audio_pending=0;if(!tone_periods&&audio_fd<0){audio_msg("Playback submitted; final periods draining");return;}}}
+ 
+--- a/source/qemu/VibeDesktopKDE/video_ui.h
++++ b/source/qemu/VibeDesktopKDE/video_ui.h
+@@ -23,3 +23,3 @@
+ /* PCM seek drops a not-yet-submitted period. Already queued device periods may drain. */
+-static int player_audio_seek(uint32_t offset){if(player_mode!=2||!player_path[0])return -1;int paused=audio_paused;if(audio_fd<0){char p[64];cpstr(p,64,player_path);audio_file(p);if(audio_fd<0)return -1;}if(audio_total<4)return -1;offset=offset>=audio_total?audio_total-4:offset&~3u;uint64_t at=audio_data_offset+offset;if(desktop_native(44,(uint64_t)audio_fd,at,0)!=(long)at){audio_msg("WAV seek failed");return -1;}audio_remaining=audio_total-offset;audio_pending=0;audio_paused=paused;audio_msg(paused?"Paused":"Playing WAV: PCM 48 kHz stereo S16LE");return 0;}
++static int player_audio_seek(uint32_t offset){if(player_mode!=2||!player_path[0])return -1;int paused=audio_paused;if(audio_fd<0){char p[64];cpstr(p,64,player_path);audio_file(p);if(audio_fd<0)return -1;}if(audio_total<4)return -1;offset=offset>=audio_total?audio_total-4:offset&~3u;uint64_t at=audio_data_offset+offset;if(desktop_native(44,(uint64_t)audio_fd,at,0)!=(long)at){audio_msg("WAV seek failed");return -1;}wav_pos=wav_end=progress_periods=0;audio_remaining=audio_total-offset;audio_pending=0;audio_paused=paused;audio_msg(paused?"Paused":"Playing WAV: PCM 48 kHz stereo S16LE");return 0;}
+ static int player_seekable(void){return (player_mode==1&&video_fd>=0)||(player_mode==2&&audio_total&&player_path[0]);}

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "abi/thread_calls.h"
 extern long vm_musl_native(unsigned,uint64_t,uint64_t,uint64_t);
 static const struct account {const char *name,*hash;unsigned uid;} users[]={
@@ -30,24 +31,34 @@ static int line(char *s,unsigned max,int show){
     }
     write(1,"\n",1);s[n]=0;return !bad&&n;
 }
+#include "login-ui.h"
 int main(void){
     if(getpid()!=1)return 1;
+    int graphical=graphic_open(),failed=0;
     for(;;){
         char name[32],pass[73];
-        write(1,"login: ",7);
-        int valid=line(name,31,1);
-        write(1,"password: ",10);
-        valid &= line(pass,72,0);
         const struct account *found=NULL;
-        for(unsigned i=0;i<sizeof users/sizeof users[0];i++)
-            if(!strcmp(name,users[i].name))found=users+i;
+        int valid=1;
+        if(graphical){
+            graphic_password(pass,failed);
+            found=&users[selected];
+            strcpy(name,found->name);
+        }else{
+            write(1,"login: ",7);
+            valid=line(name,31,1);
+            write(1,"password: ",10);
+            valid &= line(pass,72,0);
+            for(unsigned i=0;i<NUSERS;i++)
+                if(!strcmp(name,users[i].name))found=users+i;
+        }
         const char *hash=found?found->hash:users[0].hash;
         char *got=crypt(pass,hash);
         wipe(pass,sizeof pass);
         unsigned diff=0;
         if(!got||strlen(got)!=60)diff=1;
         else for(unsigned j=0;j<60;j++)diff|=got[j]^hash[j];
-        if(!valid||!found||diff){puts("Login incorrect");fflush(stdout);sleep(2);continue;}
+        if(!valid||!found||diff){failed=1;puts("Login incorrect");fflush(stdout);sleep(2);continue;}
+        if(graphical){display(VM_SYS_DISPLAY_CLOSE,NULL);free(panel);}
         if(vm_musl_native(VM_SYS_LOGIN,found->uid,0,0))return 1;
         printf("Session %s uid=%u\n",name,getuid());fflush(stdout);
         char user[40];snprintf(user,sizeof user,"USER=%s",name);

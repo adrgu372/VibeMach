@@ -5,7 +5,15 @@ umask 077
 cd "$(dirname "$0")/.."
 if (( $# < 1 )); then echo 'Usage: bash v07/build.sh NAME [NAME ...]' >&2; exit 2; fi
 out=$PWD/out-0.7
-mkdir "$out"
+if [[ -L "$out" || -e "$out" ]]; then
+    if [[ -L "$out" || ! -d "$out" || ! -O "$out" || -n "$(ls -A -- "$out")" ]]; then
+        echo "Refusing to overwrite existing output: $out" >&2
+        exit 1
+    fi
+    chmod 700 "$out"
+else
+    mkdir "$out"
+fi
 sh v07/bridge.sh
 export VM_RAMFS="$out/private.vrf"
 python3 v07/accounts.py developer-full/initramfs.vrf "$VM_RAMFS" "$@"
