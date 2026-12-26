@@ -4,15 +4,15 @@ import ctypes, getpass, os, re, struct, subprocess, sys, tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 def validate(password):
-    if not 12<=len(password)<=72 or any(b<32 or b>126 for b in password):
-        raise ValueError('Use 12 to 72 printable ASCII characters')
+    if not 1<=len(password)<=72 or any(b<32 or b>126 for b in password):
+        raise ValueError('Use 1 to 72 printable ASCII characters')
 def prompt(name):
     while True:
         pw=getpass.getpass(name+' password: ').encode()
         try:
             validate(pw)
         except ValueError:
-            print('Use 12 to 72 printable ASCII characters (no diacritics). Try again.',file=sys.stderr)
+            print('Use 1 to 72 printable ASCII characters (no diacritics). Try again.',file=sys.stderr)
             continue
         if pw==getpass.getpass('Repeat: ').encode():
             return verifier(pw)
@@ -40,7 +40,7 @@ def build(base,out,accounts):
     with tempfile.TemporaryDirectory() as td:
         d=Path(td)
         (d/'accounts.inc').write_text(''.join(records))
-        subprocess.run([ROOT/'unix/out/sdk/vmcc','-Os','-I'+td,'-I'+str(ROOT/'source/qemu/native/services-qemu'),ROOT/'v07/login.c','-o',d/'login'],check=True)
+        subprocess.run([ROOT/'unix/out/sdk/vmcc','-Os','-I'+td,'-I'+str(ROOT/'source/qemu/native/services-qemu'),Path(__file__).with_name('login.c'),'-o',d/'login'],check=True)
         login=(d/'login').read_bytes()
     data=base.read_bytes()
     magic,n=struct.unpack_from('<4sI',data)
@@ -68,7 +68,7 @@ if __name__=='__main__':
     names=['root']+sys.argv[3:]
     if len(names)>32 or len(set(names))!=len(names) or any(not re.fullmatch('[a-z][a-z0-9_-]{0,30}',n) for n in names):
         sys.exit('Use 1 to 31 distinct valid usernames. Root is added automatically.')
-    print('Passwords: 12 to 72 printable ASCII characters (no diacritics).',file=sys.stderr)
+    print('Passwords: 1 to 72 printable ASCII characters (no diacritics).',file=sys.stderr)
     try:
         users={name:prompt(name) for name in names}
     except (EOFError,KeyboardInterrupt):

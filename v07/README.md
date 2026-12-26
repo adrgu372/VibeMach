@@ -19,18 +19,37 @@ bash v07/run.sh
 Replace adrian or add more usernames separated by spaces. The script verifies
 the source archive, extracts it into a new private directory, applies engine.patch
 and builds both targets. It prompts twice per password, starting with root.
-Use unique test passwords of 12–72 printable ASCII characters. No default
+Use unique test passwords of 1–72 printable ASCII characters. No default
 credentials are built in. UID 0 is root. UID/GID 1000 onwards follow argument
 order. Keep this order when rebuilding for an existing disk. The system uses
-one local session per boot. Log in on the serial console before the desktop
-starts. QEMU uses the terminal that launched it. The launcher retains
+one local session per boot. On HDMI or in the QEMU window, the first normal
+account is preselected. Use arrows or Tab to change accounts, including root.
+Type the password on a US-layout keyboard. Backspace edits, Esc clears, Enter
+submits. The prompt masks input. Console boots retain serial authentication.
+Use long, unique passwords even though a single character is now accepted. The launcher retains
 out-0.7/session.ext4 across restarts. It uses direct QEMU networking.
 
 The Pi image is out-0.7/VibeMach-0.7-preview-Pi.img.xz. Test with a spare
 microSD. Keep the output directory private. The read-only RAMFS contains
 bcrypt verifiers with work factor 12, which are also embedded in both kernels.
 Rebuild in a fresh directory to change passwords or accounts. There is no
-online passwd command, graphical greeter or SSH password login.
+online passwd command or SSH password login.
+
+## Upgrade a completed 0.7 console build
+
+From the checkout run:
+
+```sh
+git pull --ff-only
+bash v07/gui.sh adrian
+bash v07/run.sh
+```
+
+Choose new passwords for root and all listed users. The upgrade reuses
+the built browser and creates out-0.7-gui beside out-0.7. The launcher
+uses the GUI build and a fresh session disk. Previous session files remain
+on the old disk. The Pi image is out-0.7-gui/VibeMach-0.7-GUI-Pi.img.xz.
+Write it to a spare microSD to avoid erasing existing data.
 
 ## Reproducing tests
 
@@ -39,6 +58,7 @@ the prepared VibeMach-0.6.1 directory run the following commands.
 
 ```sh
 bash v07/test.sh
+python3 v07/test-gui.py
 bash v07/web-test.sh /tmp/v07-web-test
 ```
 

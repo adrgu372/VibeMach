@@ -1,9 +1,12 @@
 #!/bin/bash
 set -eu
 root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+if [[ -d "$root/VibeMach-0.7-preview/VibeMach-0.6.1" ]]; then
+    root="$root/VibeMach-0.7-preview/VibeMach-0.6.1"
+fi
 out="$root/out-0.7"
-if [[ -f "$root/VibeMach-0.7-preview/VibeMach-0.6.1/out-0.7/SHA256SUMS" ]]; then
-    out="$root/VibeMach-0.7-preview/VibeMach-0.6.1/out-0.7"
+if [[ -f "$root/out-0.7-gui/SHA256SUMS" ]]; then
+    out="$root/out-0.7-gui"
 fi
 if [[ ! -f "$out/SHA256SUMS" ]]; then
     echo "No completed 0.7 build found under $root. Finish the build before launching QEMU." >&2
