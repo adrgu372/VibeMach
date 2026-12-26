@@ -3,9 +3,23 @@
 import ctypes, getpass, os, re, struct, subprocess, sys, tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
-def verifier(password):
+def validate(password):
     if not 12<=len(password)<=72 or any(b<32 or b>126 for b in password):
         raise ValueError('Use 12 to 72 printable ASCII characters')
+def prompt(name):
+    while True:
+        pw=getpass.getpass(name+' password: ').encode()
+        try:
+            validate(pw)
+        except ValueError:
+            print('Use 12 to 72 printable ASCII characters (no diacritics). Try again.',file=sys.stderr)
+            continue
+        if pw==getpass.getpass('Repeat: ').encode():
+            return verifier(pw)
+        print('Passwords differ. Try again.',file=sys.stderr)
+
+def verifier(password):
+    validate(password)
     lib=ctypes.CDLL('libcrypt.so.1')
     lib.crypt_gensalt.restype=lib.crypt.restype=ctypes.c_char_p
     salt=lib.crypt_gensalt(b'$2b$',12,os.urandom(16),16)
@@ -51,10 +65,12 @@ def build(base,out,accounts):
             f.write(struct.pack('<64sII',name,len(value),0)+value+b'\0'*(-len(value)%8))
 if __name__=='__main__':
     if len(sys.argv)<4:sys.exit('accounts.py BASE.vrf NEW.vrf NAME [NAME ...]')
-    users={}
-    for name in ['root']+sys.argv[3:]:
-        if name in users or not re.fullmatch('[a-z][a-z0-9_-]{0,30}',name):sys.exit('Invalid or duplicate user')
-        pw=getpass.getpass(name+' password: ')
-        if pw!=getpass.getpass('Repeat: '):sys.exit('Mismatch')
-        users[name]=verifier(pw.encode());del pw
+    names=['root']+sys.argv[3:]
+    if len(names)>32 or len(set(names))!=len(names) or any(not re.fullmatch('[a-z][a-z0-9_-]{0,30}',n) for n in names):
+        sys.exit('Use 1 to 31 distinct valid usernames. Root is added automatically.')
+    print('Passwords: 12 to 72 printable ASCII characters (no diacritics).',file=sys.stderr)
+    try:
+        users={name:prompt(name) for name in names}
+    except (EOFError,KeyboardInterrupt):
+        sys.exit('\nCancelled before writing the login image.')
     build(Path(sys.argv[1]),Path(sys.argv[2]),users)
