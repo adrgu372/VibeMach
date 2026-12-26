@@ -6,7 +6,7 @@ top-level QEMU and Pi binaries still belong to 0.6.1. Use a fresh checkout.
 ## One build for QEMU and Pi Zero 2 W
 
 On Linux install the 0.6.1 cross-build tools (AArch64 GCC and binutils, Clang++
-and LLD, make, Python 3, patch, unzip, xz, e2fsprogs, dosfstools and mtools).
+and LLD, make, Python 3 with Pillow (python3-pil), patch, unzip, xz, e2fsprogs, dosfstools and mtools).
 The account builder uses libxcrypt with bcrypt. Tests also use QEMU System ARM,
 pexpect and Pillow. Use a path without spaces.
 
@@ -17,7 +17,7 @@ bash v07/run.sh
 ```
 
 Replace adrian or add more usernames separated by spaces. The script verifies
-the source archive, extracts it into a new private directory, applies engine.patch
+the source archive, extracts it into a new private directory, applies engine.patch and platform.patch
 and builds both targets. It prompts twice per password, starting with root.
 Use unique test passwords of 1–72 printable ASCII characters. No default
 credentials are built in. UID 0 is root. UID/GID 1000 onwards follow argument
@@ -35,7 +35,7 @@ bcrypt verifiers with work factor 12, which are also embedded in both kernels.
 Rebuild in a fresh directory to change passwords or accounts. There is no
 online passwd command or SSH password login.
 
-## Upgrade a completed 0.7 console build
+## Upgrade a completed 0.7 console or GUI build
 
 From the checkout run:
 
@@ -46,10 +46,29 @@ bash v07/run.sh
 ```
 
 Choose new passwords for root and all listed users. The upgrade reuses
-the built browser and creates out-0.7-gui beside out-0.7. The launcher
+the built browser and creates out-0.7-plasma beside out-0.7 and any existing out-0.7-gui. The launcher
 uses the GUI build and a fresh session disk. Previous session files remain
-on the old disk. The Pi image is out-0.7-gui/VibeMach-0.7-GUI-Pi.img.xz.
+on the old disk. The Pi image is out-0.7-plasma/VibeMach-0.7-Plasma-Pi.img.xz.
 Write it to a spare microSD to avoid erasing existing data.
+
+## Desktop controls
+
+* The graphical login uses antialiased glyphs from the bundled DejaVu fonts.
+  Click the arrows to switch accounts and the password arrow to sign in.
+* Scan in the network tray or Network window. Drag the thumb or scroll the
+  wheel to browse up to 64 access points, four per view. The window also
+  supports Home, End, Page Up and Page Down. Legacy clients still receive
+  at most 12 results.
+* Right-click the desktop and choose Desktop Settings → Date & Time.
+  The active desktop can set the system clock, including for a normal account.
+  UTC is stored internally. Display defaults to Bucharest with EU summer time.
+  Adjust the six fields with + and - and click Apply manually to suspend
+  synchronization. Reset reloads the fields. Sync now re-enables SNTP.
+  On reboot the clock preferences return to automatic and Bucharest.
+* After login the desktop attempts SNTP over IPv4 UDP port 123 with
+  162.159.200.1 and 162.159.200.123, retrying after timeouts and refreshing
+  hourly after success. This is unauthenticated time. Use a trusted network.
+  Manual updates do not write a hardware RTC.
 
 ## Reproducing tests
 
@@ -57,6 +76,8 @@ Run bash v07/prepare.sh without names to extract and patch only. From inside
 the prepared VibeMach-0.6.1 directory run the following commands.
 
 ```sh
+cc -std=gnu11 -O1 -fno-builtin -Isource/qemu/sdk/include -Isource/qemu/native/services-qemu -Isource/qemu/VibeDesktopKDE v07/test-controls.c -o /tmp/vm-controls
+/tmp/vm-controls
 bash v07/test.sh
 python3 v07/test-gui.py
 bash v07/web-test.sh /tmp/v07-web-test

@@ -19,11 +19,16 @@ update_script(){
     fi
     cp "v07/$file" "$path"
 }
-update_script accounts.py "99d8635b4b6839ca6aec9c25bbb969a95686a896c53412b6e2848c760d519b5a a9ec10dd5aa9c074407c5d14f3d2b4f5bf877ae4a0d148646908df8b0187bf34"
+update_script accounts.py "99d8635b4b6839ca6aec9c25bbb969a95686a896c53412b6e2848c760d519b5a a9ec10dd5aa9c074407c5d14f3d2b4f5bf877ae4a0d148646908df8b0187bf34 66d66d091c9da702a4470e63edd85ca2dfb443e2c8d6a23d4b9693f5a284ddf3"
 update_script build.sh bc71b2e47af15cb157afac448d1989c3843f21df412adf33f2abed468c78e3bd
 update_script login.c a4e6cca5271db7e961b2660b38fa424f3e222ac61322dc0db39d42a475fa69a3
 if [[ ! -e "$dest/v07/login-ui.h" && ! -L "$dest/v07/login-ui.h" ]]; then
     cp v07/login-ui.h "$dest/v07/"
 fi
-cmp v07/login-ui.h "$dest/v07/login-ui.h"
+update_script login-ui.h 49458f6b7bdb52f3feae8ec6c15ba3fbadf26fa78c4113022f05808316431892
+if [[ ! -e "$dest/v07/greeter_font.py" && ! -L "$dest/v07/greeter_font.py" ]]; then
+    cp v07/greeter_font.py "$dest/v07/"
+fi
+cmp v07/greeter_font.py "$dest/v07/greeter_font.py"
+(cd "$dest" && bash ../../v07/platform.sh)
 exec bash "$dest/v07/build.sh" "$@"

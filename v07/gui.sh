@@ -13,26 +13,27 @@ if [[ ! -f out-0.7/SHA256SUMS || ! -f browser-port/native/vibeweb-browser.elf ]]
     echo 'A completed 0.7 build is required. For a fresh checkout use bash v07/prepare.sh NAME.' >&2
     exit 1
 fi
-if [[ -e out-0.7-gui || -L out-0.7-gui ]]; then
-    echo 'out-0.7-gui already exists. Move it aside before rebuilding.' >&2
+if [[ -e out-0.7-plasma || -L out-0.7-plasma ]]; then
+    echo 'out-0.7-plasma already exists. Move it aside before rebuilding.' >&2
     exit 1
 fi
 (cd out-0.7 && sha256sum -c SHA256SUMS)
+bash "$here/platform.sh"
 stage=$(mktemp -d "$PWD/.gui-XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-cp "$here"/{accounts.py,login.c,login-ui.h} "$stage/"
+cp "$here"/{accounts.py,greeter_font.py,login.c,login-ui.h} "$stage/"
 export VM_RAMFS="$stage/private.vrf"
 python3 "$stage/accounts.py" developer-full/initramfs.vrf "$VM_RAMFS" "$@"
-VM_BUILD_VERSION=0.7-gui bash build-cssfix-kernel.sh "$stage"
+VM_BUILD_VERSION=0.7-plasma bash build-cssfix-kernel.sh "$stage"
 cp --sparse=always out-0.7/browser.ext4 "$stage/browser.ext4"
-bash build-pi-browser.sh '' "$stage/VibeMach-0.7-GUI-Pi.img"
+bash build-pi-browser.sh '' "$stage/VibeMach-0.7-Plasma-Pi.img"
 sh check-pi-bios.sh
 (
     cd "$stage"
-    sha256sum kernel.img browser.ext4 VibeMach-0.7-GUI-Pi.img.xz >SHA256SUMS
-    sha256sum VibeMach-0.7-GUI-Pi.img.xz >VibeMach-0.7-GUI-Pi.img.xz.sha256
+    sha256sum kernel.img browser.ext4 VibeMach-0.7-Plasma-Pi.img.xz >SHA256SUMS
+    sha256sum VibeMach-0.7-Plasma-Pi.img.xz >VibeMach-0.7-Plasma-Pi.img.xz.sha256
 )
-mv -T --no-clobber "$stage" out-0.7-gui
+mv -T --no-clobber "$stage" out-0.7-plasma
 [[ ! -d "$stage" ]]
-echo "Private Pi image: $PWD/out-0.7-gui/VibeMach-0.7-GUI-Pi.img.xz"
+echo "Private Pi image: $PWD/out-0.7-plasma/VibeMach-0.7-Plasma-Pi.img.xz"
 echo "Start QEMU from the checkout with bash v07/run.sh"

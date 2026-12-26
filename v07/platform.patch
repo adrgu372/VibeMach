@@ -1,0 +1,408 @@
+diff --git a/source/qemu/VibeDesktopKDE/desktop.c b/source/qemu/VibeDesktopKDE/desktop.c
+index 87b5e00..765affa 100644
+--- a/source/qemu/VibeDesktopKDE/desktop.c
++++ b/source/qemu/VibeDesktopKDE/desktop.c
+@@ -710,3 +710,3 @@ static void gui_power(unsigned mode){if(doc.modified||file_job.active||store_chi
+ static void mouse_down(void){if(dialog){dialog_click();return;}if(context_click())return;if(tray_click())return;if(inside(mx,my,TRAY_X-60,DOCK_Y,40,40)){notices_open=!notices_open;if(menu_open)menu_toggle();request_redraw();return;}if(notices_open){int x=SCREEN_WIDTH-470,y=BOTTOM-330;if(inside(mx,my,x+344,y+8,92,24)){notice_count=0;request_redraw();return;}if(inside(mx,my,x,y,452,320))return;notices_open=0;request_redraw();}if(inside(mx,my,7,DOCK_Y,41,40)){menu_toggle();return;}if(menu_open){int my0=menu_y(),mh=menu_height();int hit=launcher_pick(mx,my);int restart=inside(mx,my,MENU_X+12,my0+mh-49,128,24),off=inside(mx,my,MENU_X+150,my0+mh-49,130,24),exit_hit=inside(mx,my,MENU_X+290,my0+mh-49,138,24);if(hit>=0){menu_launch(hit);return;}if(restart||off){menu_toggle();power_mode=restart?VM_POWER_REBOOT:VM_POWER_OFF;dialog=D_POWER;request_redraw();return;}if(exit_hit){menu_toggle();request_exit();return;}if(inside(mx,my,MENU_X,my0,MENU_W,mh))return;menu_toggle();}int j=dock_hit(mx,my);if(j>=0){if(windows[j].active&&!windows[j].minimized&&focused_window==j)minimize(j);else open_window(j);return;}if(my>=BOTTOM)return;int i=window_at_point(mx,my);if(i<0){path_cancel();return;}if(i!=FILES)path_cancel();bring_to_front(i);window_t *w=&windows[i];int x=mx-w->x,y=my-w->y;if(y<TITLE_BAR_HEIGHT){if(x>=w->w-30){close_window(i);return;}if(x>=w->w-56){maximize(i);return;}if(x>=w->w-82){minimize(i);return;}if(!w->maximized){drag=i;dx=x;dy=y;}return;}if(!w->maximized&&x>=w->w-13&&y>=w->h-13){resize=i;dx=w->w-x;dy=w->h-y;return;}if(i==NETWORK){network_click(w,mx,my);return;}if(i==SETTINGS){settings_click(w);return;}if(i==CALC){calc_click(w);return;}if(i==STORE){store_click(w);return;}if(i==PLAYER){player_click(w);return;}if(i==BROWSER){browser_mouse_down(w);return;}if(i==NOTES){int base=TITLE_BAR_HEIGHT+1;if(y>=base+6&&y<base+30&&x>=9&&x<81){note_save();return;}if(y>=base+6&&y<base+30){if(x>=90&&x<166){studio_new();return;}if(x>=172&&x<248){studio_build();return;}if(x>=254&&x<330){studio_run();return;}if(x>=336&&x<454){studio_build_mode(1);return;}if(w->w>=570&&x>=461&&x<561){studio_project();return;}}if(y>=base+56&&my<w->y+w->h-25){unsigned row=doc.top+(unsigned)max_i(0,(y-base-56)/17),col=doc.left+(unsigned)max_i(0,(x-45)/8);note_move(&doc,note_at(&doc,row,col),keys.shift!=0);selecting=1;window_damage(i);}}else if(i==FILES){modern_files_click(w);}}
+-static void mouse_move(int xx,int yy){int ox=mx,oy=my;mx=clamp(xx,0,SCREEN_WIDTH-1);my=clamp(yy,0,SCREEN_HEIGHT-1);if(ox==mx&&oy==my)return;if(tray_open&&(tray_inside(ox,oy)||tray_inside(mx,my)))tray_damage();if(pressed&&tray_volume_drag){tray_drag_volume();add_damage(ox,oy,16,16);add_damage(mx,my,16,16);return;}file_drag_move();if(ctx_count)ctx_damage();add_damage(ox,oy,16,16);add_damage(mx,my,16,16);if(oy>=BOTTOM||my>=BOTTOM)dock_damage();window_t *fw=&windows[FILES];if(fw->active&&!fw->minimized&&(inside(ox,oy,fw->x+1,fw->y+TITLE_BAR_HEIGHT+1,fw->w-2,FILE_TOOL_H)||inside(mx,my,fw->x+1,fw->y+TITLE_BAR_HEIGHT+1,fw->w-2,FILE_TOOL_H)))add_damage(fw->x+1,fw->y+TITLE_BAR_HEIGHT+1,fw->w-2,FILE_TOOL_H);if(menu_open&&(inside(ox,oy,MENU_X,menu_y(),MENU_W,menu_height())||inside(mx,my,MENU_X,menu_y(),MENU_W,menu_height())))menu_damage();if(pressed&&drag>=0){window_t *w=&windows[drag];window_damage(drag);w->x=clamp(mx-dx,3,SCREEN_WIDTH-w->w-3);w->y=clamp(my-dy,TOP+2,BOTTOM-w->h);window_damage(drag);}else if(pressed&&resize>=0){window_t *w=&windows[resize];window_damage(resize);int maxw=max_i(1,SCREEN_WIDTH-w->x-3),maxh=max_i(1,BOTTOM-w->y);int minw=resize==NETWORK?460:resize==FILES?700:resize==SETTINGS?630:resize==PLAYER?390:MINW;int minh=resize==NETWORK?490:resize==FILES?390:resize==SETTINGS?460:resize==PLAYER?260:MINH;if(minw>maxw)minw=maxw;if(minh>maxh)minh=maxh;if(minw<1)minw=1;if(minh<1)minh=1;w->w=clamp(mx-w->x+dx,minw,maxw);w->h=clamp(my-w->y+dy,minh,maxh);if(resize==NOTES)note_dims();if(resize==FILES)files_layout();else if(resize==BROWSER)browser_fit_window();window_damage(resize);}else if(pressed&&selecting){window_t *w=&windows[NOTES];unsigned row=doc.top+(unsigned)max_i(0,(my-w->y-TITLE_BAR_HEIGHT-57)/17),col=doc.left+(unsigned)max_i(0,(mx-w->x-45)/8);note_move(&doc,note_at(&doc,row,col),1);window_damage(NOTES);}browser_hover(mx,my);}
++static void mouse_move(int xx,int yy){int ox=mx,oy=my;mx=clamp(xx,0,SCREEN_WIDTH-1);my=clamp(yy,0,SCREEN_HEIGHT-1);if(ox==mx&&oy==my)return;if(tray_open&&(tray_inside(ox,oy)||tray_inside(mx,my)))tray_damage();if(pressed&&wifi_drag){wifi_motion(my);add_damage(ox,oy,16,16);add_damage(mx,my,16,16);return;}if(pressed&&tray_volume_drag){tray_drag_volume();add_damage(ox,oy,16,16);add_damage(mx,my,16,16);return;}file_drag_move();if(ctx_count)ctx_damage();add_damage(ox,oy,16,16);add_damage(mx,my,16,16);if(oy>=BOTTOM||my>=BOTTOM)dock_damage();window_t *fw=&windows[FILES];if(fw->active&&!fw->minimized&&(inside(ox,oy,fw->x+1,fw->y+TITLE_BAR_HEIGHT+1,fw->w-2,FILE_TOOL_H)||inside(mx,my,fw->x+1,fw->y+TITLE_BAR_HEIGHT+1,fw->w-2,FILE_TOOL_H)))add_damage(fw->x+1,fw->y+TITLE_BAR_HEIGHT+1,fw->w-2,FILE_TOOL_H);if(menu_open&&(inside(ox,oy,MENU_X,menu_y(),MENU_W,menu_height())||inside(mx,my,MENU_X,menu_y(),MENU_W,menu_height())))menu_damage();if(pressed&&drag>=0){window_t *w=&windows[drag];window_damage(drag);w->x=clamp(mx-dx,3,SCREEN_WIDTH-w->w-3);w->y=clamp(my-dy,TOP+2,BOTTOM-w->h);window_damage(drag);}else if(pressed&&resize>=0){window_t *w=&windows[resize];window_damage(resize);int maxw=max_i(1,SCREEN_WIDTH-w->x-3),maxh=max_i(1,BOTTOM-w->y);int minw=resize==NETWORK?460:resize==FILES?700:resize==SETTINGS?630:resize==PLAYER?390:MINW;int minh=resize==NETWORK?490:resize==FILES?390:resize==SETTINGS?460:resize==PLAYER?260:MINH;if(minw>maxw)minw=maxw;if(minh>maxh)minh=maxh;if(minw<1)minw=1;if(minh<1)minh=1;w->w=clamp(mx-w->x+dx,minw,maxw);w->h=clamp(my-w->y+dy,minh,maxh);if(resize==NOTES)note_dims();if(resize==FILES)files_layout();else if(resize==BROWSER)browser_fit_window();window_damage(resize);}else if(pressed&&selecting){window_t *w=&windows[NOTES];unsigned row=doc.top+(unsigned)max_i(0,(my-w->y-TITLE_BAR_HEIGHT-57)/17),col=doc.left+(unsigned)max_i(0,(mx-w->x-45)/8);note_move(&doc,note_at(&doc,row,col),1);window_damage(NOTES);}browser_hover(mx,my);}
+ static void handle_key(unsigned code,int value){unsigned *flag=0,bit=0;switch(code){case 42:flag=&keys.shift;bit=1;break;case 54:flag=&keys.shift;bit=2;break;case 29:flag=&keys.ctrl;bit=1;break;case 97:flag=&keys.ctrl;bit=2;break;case 56:flag=&keys.alt;bit=1;break;case 100:flag=&keys.alt;bit=2;break;default:break;}if(flag){if(value)*flag|=bit;else *flag&=~bit;if(focused_window==BROWSER&&windows[BROWSER].active&&!windows[BROWSER].minimized&&!dialog&&!menu_open&&!ctx_count&&!tray_open)browser_key(code,value);return;}
+@@ -719,4 +719,4 @@ static void handle_key(unsigned code,int value){unsigned *flag=0,bit=0;switch(co
+     if(code==58){if(value==1)keys.caps^=1;if(focused_window==BROWSER&&windows[BROWSER].active&&!windows[BROWSER].minimized&&!dialog&&!menu_open&&!ctx_count&&!tray_open)browser_key(code,value);return;}if(value!=1&&value!=2)return;if(dialog){dialog_key(code);return;}if(ctx_count){if(code==1)ctx_close();return;}if(tray_open){if(code==1)tray_close();else if((code==125||code==126)&&value==1){tray_close();menu_toggle();}else if(tray_open==TRAY_SOUND&&!keys.ctrl&&!keys.alt){if(code==103||code==108)tray_set_volume(volume+(code==103?5:-5));else if(code==57&&tray_has_media()){player_toggle();tray_damage();}}return;}if(focused_window==FILES&&path_editing&&!menu_open){path_key(code);return;}if(code==1&&value==1){if(menu_open)menu_toggle();else if(notices_open){notices_open=0;request_redraw();}else if(!(focused_window==BROWSER&&windows[BROWSER].active&&!windows[BROWSER].minimized))return;}if((code==125||code==126)&&value==1){menu_toggle();return;}if(menu_open){if(code==28||code==96){int i=menu_item(0);if(i>=0)menu_launch(i);return;}unsigned n=(unsigned)strlen(menu_query);if(code==14&&n)menu_query[n-1]=0;else if(!keys.ctrl&&!keys.alt&&n+1<sizeof(menu_query)){char c=note_ascii(code,keys.shift,keys.caps);if(c>=32&&c<=126){menu_query[n]=c;menu_query[n+1]=0;}}menu_damage();return;}if(keys.alt&&code==15&&value==1){for(int i=0;i<MAX_WINDOWS;i++){int j=(focused_window+1+i)%MAX_WINDOWS;if(windows[j].active&&!windows[j].minimized){bring_to_front(j);break;}}return;}if(code>=59&&code<=64&&keys.ctrl&&value==1){open_window((int)code-59);return;}if(focused_window==BROWSER&&windows[BROWSER].active&&!windows[BROWSER].minimized){browser_key(code,value);return;}if(focused_window==NETWORK){network_key(code);return;}if(focused_window==STORE){store_key(code);return;}if(focused_window==PLAYER){player_key(code);return;}if(focused_window==CALC){if(code==28||code==96)calc_send('=');else if(code==14)calc_send('C');else{char c=note_ascii(code,keys.shift,keys.caps);if(c&&strchr("0123456789+-*/=cC",c))calc_send((unsigned)c);}return;}if(focused_window==NOTES){int a=(studio_makefile()&&value&&code==15&&!keys.ctrl)?note_insert(&doc,"\t",1):note_key(&doc,&keys,code,value);if(a==NOTE_SAVE)note_save();else if(a==NOTE_QUIT)close_window(NOTES);else if(a==NOTE_DRAW){closing_note=0;if(doc.modified)note_msg("Modified - Ctrl+S saves.");window_damage(NOTES);}else if(a==NOTE_FULL)note_msg("Document limit reached (4 MiB).");}else if(focused_window==FILES){modern_files_key(code);}else if(focused_window==TERM){term_key(code,value);}}
+-static void handle_input(const struct vm_input_event *e){if(exit_pending)return;if(e->type==VM_EV_REL){if(e->code==0)mouse_move(mx+clamp(e->value,-SCREEN_WIDTH,SCREEN_WIDTH),my);else if(e->code==1)mouse_move(mx,my+clamp(e->value,-SCREEN_HEIGHT,SCREEN_HEIGHT));else if(e->code==8&&focused_window==BROWSER&&windows[BROWSER].active&&!windows[BROWSER].minimized&&!dialog&&!ctx_count&&!menu_open&&browser_client(mx,my,&windows[BROWSER]))browser_scroll(e->value);else if(e->code==8&&tray_scroll(e->value)){}else if(e->code==8&&focused_window==NETWORK&&wifi_ok){if(e->value>0&&wifi_top)wifi_top--;if(e->value<0&&wifi_top+4<scan.count)wifi_top++;window_damage(NETWORK);}else if(e->code==8&&focused_window==FILES){if(!dialog&&!ctx_count&&files_wheel_target())files_scroll(e->value);}else if(e->code==8&&focused_window==TERM){term_scroll(e->value>0?3*e->value:-3*-e->value);}}else if(e->type==VM_EV_KEY){if(e->code==272){if(e->value==1&&!pressed){pressed=1;mouse_down();}else if(e->value==0){browser_mouse_up();file_drag_end();tray_volume_drag=0;pressed=0;drag=resize=-1;selecting=0;}}else if(e->code==273){if(e->value==1&&!pressed){int hit=tray_icon_hit(mx,my);if(hit)tray_toggle(hit);else if(tray_inside(mx,my)){}else{tray_close();ctx_show();}}}else if(e->code<256)handle_key(e->code,e->value);}}
+-static void refresh_clock(void){struct vm_time t={0};if(!vibe_clock_get(VM_CLOCK_REALTIME,&t)){char s[16];unsigned m=(unsigned)((t.seconds/60)%1440);vibe_snprintf(s,sizeof(s),"%02u:%02u",m/60,m%60);if(strcmp(s,panel_clock)){cpstr(panel_clock,sizeof(panel_clock),s);dock_damage();}}}
++static void handle_input(const struct vm_input_event *e){if(exit_pending)return;if(e->type==VM_EV_REL){if(e->code==0)mouse_move(mx+clamp(e->value,-SCREEN_WIDTH,SCREEN_WIDTH),my);else if(e->code==1)mouse_move(mx,my+clamp(e->value,-SCREEN_HEIGHT,SCREEN_HEIGHT));else if(e->code==8&&focused_window==BROWSER&&windows[BROWSER].active&&!windows[BROWSER].minimized&&!dialog&&!ctx_count&&!menu_open&&browser_client(mx,my,&windows[BROWSER]))browser_scroll(e->value);else if(e->code==8&&tray_scroll(e->value)){}else if(e->code==8&&focused_window==NETWORK&&wifi_ok){if(e->value>0&&wifi_top)wifi_top--;if(e->value<0&&wifi_top+4<scan.count)wifi_top++;window_damage(NETWORK);}else if(e->code==8&&focused_window==FILES){if(!dialog&&!ctx_count&&files_wheel_target())files_scroll(e->value);}else if(e->code==8&&focused_window==TERM){term_scroll(e->value>0?3*e->value:-3*-e->value);}}else if(e->type==VM_EV_KEY){if(e->code==272){if(e->value==1&&!pressed){pressed=1;mouse_down();}else if(e->value==0){browser_mouse_up();file_drag_end();tray_volume_drag=0;if(wifi_drag){wifi_drag=0;window_damage(NETWORK);tray_damage();}pressed=0;drag=resize=-1;selecting=0;}}else if(e->code==273){if(e->value==1&&!pressed){int hit=tray_icon_hit(mx,my);if(hit)tray_toggle(hit);else if(tray_inside(mx,my)){}else{tray_close();ctx_show();}}}else if(e->code<256)handle_key(e->code,e->value);}}
++static void refresh_clock(void){clock_poll();struct vm_time t={0};if(!vibe_clock_get(VM_CLOCK_REALTIME,&t)){char s[16];unsigned m=(unsigned)((clock_local(t.seconds)/60)%1440);vibe_snprintf(s,sizeof(s),"%02u:%02u",m/60,m%60);if(strcmp(s,panel_clock)){cpstr(panel_clock,sizeof(panel_clock),s);dock_damage();}}}
+ static int desktop_display_refresh(void){
+diff --git a/source/qemu/VibeDesktopKDE/modern_ui.h b/source/qemu/VibeDesktopKDE/modern_ui.h
+index 427ca38..659f744 100644
+--- a/source/qemu/VibeDesktopKDE/modern_ui.h
++++ b/source/qemu/VibeDesktopKDE/modern_ui.h
+@@ -130,4 +130,5 @@ static sound_metrics_t sound_metrics(window_t *w){
+ }
+-static void draw_settings(window_t *w){int x=w->x+1,y=w->y+TITLE_BAR_HEIGHT+1,c=x+193;rect(x,y,180,w->h-TITLE_BAR_HEIGHT-2,PAPER);rect(x+180,y,1,w->h-TITLE_BAR_HEIGHT-2,LINE);const char *tabs[]={"Appearance","Sound","Display","About"};for(int i=0;i<4;i++){int py=y+16+i*38;if(settings_page==i)roundrect(x+8,py,164,34,4,SELECT,255);text(x+18,py+8,tabs[i],INK,0);}text(c,y+20,tabs[settings_page],INK,0);rect(c,y+48,w->w-208,1,LINE);if(settings_page==0){text(c,y+67,"Color scheme",MUTED,0);button(c,y+94,110,"Dark",dark_theme);button(c+122,y+94,110,"Light",!dark_theme);text(c,y+139,"Wallpaper",MUTED,0);button(c,y+166,104,"Aurora",wallpaper==0);button(c+111,y+166,104,"Ocean",wallpaper==1);button(c+222,y+166,104,"Solid",wallpaper==2);text(c,y+216,"File manager default",MUTED,0);button(c,y+243,110,"Icons",grid_view);button(c+122,y+243,110,"Details",!grid_view);button(c,y+295,160,"Save preferences",1);}else if(settings_page==1){sound_metrics_t m=sound_metrics(w);text(c,y+m.l1,audio_available==1?"VirtIO Sound: stereo output available":"No supported audio output detected",INK,0);text(c,y+m.l2,"48 kHz / stereo / signed 16-bit PCM",MUTED,0);char v[40];vibe_snprintf(v,sizeof(v),"Volume: %d%%",muted?0:volume);text(c,y+m.vlabel,v,INK,0);rect(c,y+m.vbar,260,5,LINE);rect(c,y+m.vbar,260*volume/100,5,BLUE);circle(c+260*volume/100,y+m.vbar+2,7,BLUE);button(c,y+m.btn1,90,muted?"Unmute":"Mute",muted);button(c+100,y+m.btn1,110,"Test sound",1);button(c+220,y+m.btn1,80,"Stop",0);button(c,y+m.btn2,130,audio_paused?"Resume":"Pause",0);button(c+140,y+m.btn2,160,"Save preferences",0);clip_text(c,y+m.msg,w->w-210,audio_message,MUTED);if(audio_total){char progress[48];vibe_snprintf(progress,sizeof(progress),"WAV queued: %u%%",(unsigned)((uint64_t)(audio_total-audio_remaining)*100/audio_total));text(c,y+m.prog,progress,MUTED,0);}else text(c,y+m.prog,"Open a compatible .wav from VibeFiles.",MUTED,0);vibe_snprintf(v,sizeof(v),"Music: %u%%",music_volume);text(c,y+m.mlabel,v,INK,0);rect(c+130,y+m.mbar,190,5,LINE);rect(c+130,y+m.mbar,(int)(190*music_volume/100),5,BLUE);circle(c+130+(int)(190*music_volume/100),y+m.mbar+2,6,BLUE);vibe_snprintf(v,sizeof(v),"Effects: %u%%",effects_volume);text(c,y+m.elabel,v,INK,0);rect(c+130,y+m.ebar,190,5,LINE);rect(c+130,y+m.ebar,(int)(190*effects_volume/100),5,BLUE);circle(c+130+(int)(190*effects_volume/100),y+m.ebar+2,6,BLUE);}else if(settings_page==2){int avail=w->w-208;int rbw=avail>=544?104:(avail-24)/5;if(rbw<76)rbw=76;int rstep=rbw+6;int fbw=avail>=470?110:(avail-18)/4;if(fbw<84)fbw=84;int fstep=fbw+6;text(c,y+67,"Resolution",MUTED,0);for(int i=0;i<5;i++)button(c+i*rstep,y+94,rbw,display_mode_names[i],display_mode_index==i);text(c,y+145,"Frame rate limit (VSync maximum)",MUTED,0);for(int i=0;i<4;i++)button(c+i*fstep,y+172,fbw,display_fps_names[i],display_fps_index==i);clip_text(c,y+220,w->w-210,display_status,MUTED);text(c,y+252,"Raspberry Pi renders natively at the selected resolution.",MUTED,0);text(c,y+276,"QEMU keeps 1920x1080 and applies the FPS limit in software.",MUTED,0);button(c,y+316,160,"Save preferences",1);}else{text(c,y+72,"VibeMach 0.3.6 Desktop",INK,0);text(c,y+108,"ARM64 native  |  VirtIO 2D  |  EXT4",MUTED,0);text(c,y+142,"GPL-3.0-only, upstream notices retained.",MUTED,0);text(c,y+176,"This is a native experimental desktop, not KDE.",MUTED,0);}}
+-static void settings_click(window_t *w){int x=w->x+1,y=w->y+TITLE_BAR_HEIGHT+1,c=x+193;if(inside(mx,my,x+8,y+16,164,152)){int i=(my-y-16)/38;if(i<4)settings_page=i;audio_available=desktop_native(VM_SYS_AUDIO_STATUS,0,0,0);window_damage(SETTINGS);return;}if(settings_page==0){if(inside(mx,my,c,y+94,232,24)){dark_theme=mx<c+116;request_redraw();}else if(inside(mx,my,c,y+166,326,24)){wallpaper=clamp((mx-c)/111,0,2);request_redraw();}else if(inside(mx,my,c,y+243,232,24)){grid_view=mx<c+116;file_top=0;files_layout();request_redraw();}else if(inside(mx,my,c,y+295,160,24))settings_save();}else if(settings_page==1){sound_metrics_t m=sound_metrics(w);if(inside(mx,my,c-6,y+m.vbar-12,273,28)){volume=clamp((mx-c)*100/260,0,100);muted=0;}else if(inside(mx,my,c,y+m.btn1,90,24))muted=!muted;else if(inside(mx,my,c+100,y+m.btn1,110,24))audio_test();else if(inside(mx,my,c+220,y+m.btn1,80,24))audio_stop();else if(inside(mx,my,c,y+m.btn2,130,24)){audio_paused=!audio_paused;audio_msg(audio_paused?"Paused (queued periods drain)":"Resumed");}else if(inside(mx,my,c+140,y+m.btn2,160,24))settings_save();else if(inside(mx,my,c+124,y+m.mbar-12,203,28))music_volume=(unsigned)clamp((mx-c-130)*100/190,0,100);else if(inside(mx,my,c+124,y+m.ebar-12,203,28))effects_volume=(unsigned)clamp((mx-c-130)*100/190,0,100);window_damage(SETTINGS);dock_damage();}else if(settings_page==2){int avail=w->w-208;int rbw=avail>=544?104:(avail-24)/5;if(rbw<76)rbw=76;int rstep=rbw+6;int rw=4*rstep+rbw;int fbw=avail>=470?110:(avail-18)/4;if(fbw<84)fbw=84;int fstep=fbw+6;int fw=3*fstep+fbw;if(inside(mx,my,c,y+94,rw,24)){int i=clamp((mx-c)/rstep,0,4);if(display_mode_index!=i){display_mode_index=i;display_apply(1);request_redraw();}}else if(inside(mx,my,c,y+172,fw,24)){int i=clamp((mx-c)/fstep,0,3);if(display_fps_index!=i){display_fps_index=i;display_apply(1);request_redraw();}}else if(inside(mx,my,c,y+316,160,24))settings_save();window_damage(SETTINGS);}}
++#include "time_ui.h"
++static void draw_settings(window_t *w){int x=w->x+1,y=w->y+TITLE_BAR_HEIGHT+1,c=x+193;rect(x,y,180,w->h-TITLE_BAR_HEIGHT-2,PAPER);rect(x+180,y,1,w->h-TITLE_BAR_HEIGHT-2,LINE);const char *tabs[]={"Appearance","Sound","Display","Date & Time","About"};for(int i=0;i<5;i++){int py=y+16+i*38;if(settings_page==i)roundrect(x+8,py,164,34,4,SELECT,255);text(x+18,py+8,tabs[i],INK,0);}text(c,y+20,tabs[settings_page],INK,0);rect(c,y+48,w->w-208,1,LINE);if(settings_page==0){text(c,y+67,"Color scheme",MUTED,0);button(c,y+94,110,"Dark",dark_theme);button(c+122,y+94,110,"Light",!dark_theme);text(c,y+139,"Wallpaper",MUTED,0);button(c,y+166,104,"Aurora",wallpaper==0);button(c+111,y+166,104,"Ocean",wallpaper==1);button(c+222,y+166,104,"Solid",wallpaper==2);text(c,y+216,"File manager default",MUTED,0);button(c,y+243,110,"Icons",grid_view);button(c+122,y+243,110,"Details",!grid_view);button(c,y+295,160,"Save preferences",1);}else if(settings_page==1){sound_metrics_t m=sound_metrics(w);text(c,y+m.l1,audio_available==1?"VirtIO Sound: stereo output available":"No supported audio output detected",INK,0);text(c,y+m.l2,"48 kHz / stereo / signed 16-bit PCM",MUTED,0);char v[40];vibe_snprintf(v,sizeof(v),"Volume: %d%%",muted?0:volume);text(c,y+m.vlabel,v,INK,0);rect(c,y+m.vbar,260,5,LINE);rect(c,y+m.vbar,260*volume/100,5,BLUE);circle(c+260*volume/100,y+m.vbar+2,7,BLUE);button(c,y+m.btn1,90,muted?"Unmute":"Mute",muted);button(c+100,y+m.btn1,110,"Test sound",1);button(c+220,y+m.btn1,80,"Stop",0);button(c,y+m.btn2,130,audio_paused?"Resume":"Pause",0);button(c+140,y+m.btn2,160,"Save preferences",0);clip_text(c,y+m.msg,w->w-210,audio_message,MUTED);if(audio_total){char progress[48];vibe_snprintf(progress,sizeof(progress),"WAV queued: %u%%",(unsigned)((uint64_t)(audio_total-audio_remaining)*100/audio_total));text(c,y+m.prog,progress,MUTED,0);}else text(c,y+m.prog,"Open a compatible .wav from VibeFiles.",MUTED,0);vibe_snprintf(v,sizeof(v),"Music: %u%%",music_volume);text(c,y+m.mlabel,v,INK,0);rect(c+130,y+m.mbar,190,5,LINE);rect(c+130,y+m.mbar,(int)(190*music_volume/100),5,BLUE);circle(c+130+(int)(190*music_volume/100),y+m.mbar+2,6,BLUE);vibe_snprintf(v,sizeof(v),"Effects: %u%%",effects_volume);text(c,y+m.elabel,v,INK,0);rect(c+130,y+m.ebar,190,5,LINE);rect(c+130,y+m.ebar,(int)(190*effects_volume/100),5,BLUE);circle(c+130+(int)(190*effects_volume/100),y+m.ebar+2,6,BLUE);}else if(settings_page==2){int avail=w->w-208;int rbw=avail>=544?104:(avail-24)/5;if(rbw<76)rbw=76;int rstep=rbw+6;int fbw=avail>=470?110:(avail-18)/4;if(fbw<84)fbw=84;int fstep=fbw+6;text(c,y+67,"Resolution",MUTED,0);for(int i=0;i<5;i++)button(c+i*rstep,y+94,rbw,display_mode_names[i],display_mode_index==i);text(c,y+145,"Frame rate limit (VSync maximum)",MUTED,0);for(int i=0;i<4;i++)button(c+i*fstep,y+172,fbw,display_fps_names[i],display_fps_index==i);clip_text(c,y+220,w->w-210,display_status,MUTED);text(c,y+252,"Raspberry Pi renders natively at the selected resolution.",MUTED,0);text(c,y+276,"QEMU keeps 1920x1080 and applies the FPS limit in software.",MUTED,0);button(c,y+316,160,"Save preferences",1);}else if(settings_page==3){clock_draw(c,y);}else{text(c,y+72,"VibeMach 0.7 Desktop",INK,0);text(c,y+108,"ARM64 native  |  VirtIO 2D  |  EXT4",MUTED,0);text(c,y+142,"GPL-3.0-only, upstream notices retained.",MUTED,0);text(c,y+176,"This is a native experimental desktop, not KDE.",MUTED,0);}}
++static void settings_click(window_t *w){int x=w->x+1,y=w->y+TITLE_BAR_HEIGHT+1,c=x+193;if(inside(mx,my,x+8,y+16,164,190)){int i=(my-y-16)/38;if(i<5)settings_page=i;if(i==3)clock_edit_now();audio_available=desktop_native(VM_SYS_AUDIO_STATUS,0,0,0);window_damage(SETTINGS);return;}if(settings_page==3){clock_click(c,y);return;}if(settings_page==0){if(inside(mx,my,c,y+94,232,24)){dark_theme=mx<c+116;request_redraw();}else if(inside(mx,my,c,y+166,326,24)){wallpaper=clamp((mx-c)/111,0,2);request_redraw();}else if(inside(mx,my,c,y+243,232,24)){grid_view=mx<c+116;file_top=0;files_layout();request_redraw();}else if(inside(mx,my,c,y+295,160,24))settings_save();}else if(settings_page==1){sound_metrics_t m=sound_metrics(w);if(inside(mx,my,c-6,y+m.vbar-12,273,28)){volume=clamp((mx-c)*100/260,0,100);muted=0;}else if(inside(mx,my,c,y+m.btn1,90,24))muted=!muted;else if(inside(mx,my,c+100,y+m.btn1,110,24))audio_test();else if(inside(mx,my,c+220,y+m.btn1,80,24))audio_stop();else if(inside(mx,my,c,y+m.btn2,130,24)){audio_paused=!audio_paused;audio_msg(audio_paused?"Paused (queued periods drain)":"Resumed");}else if(inside(mx,my,c+140,y+m.btn2,160,24))settings_save();else if(inside(mx,my,c+124,y+m.mbar-12,203,28))music_volume=(unsigned)clamp((mx-c-130)*100/190,0,100);else if(inside(mx,my,c+124,y+m.ebar-12,203,28))effects_volume=(unsigned)clamp((mx-c-130)*100/190,0,100);window_damage(SETTINGS);dock_damage();}else if(settings_page==2){int avail=w->w-208;int rbw=avail>=544?104:(avail-24)/5;if(rbw<76)rbw=76;int rstep=rbw+6;int rw=4*rstep+rbw;int fbw=avail>=470?110:(avail-18)/4;if(fbw<84)fbw=84;int fstep=fbw+6;int fw=3*fstep+fbw;if(inside(mx,my,c,y+94,rw,24)){int i=clamp((mx-c)/rstep,0,4);if(display_mode_index!=i){display_mode_index=i;display_apply(1);request_redraw();}}else if(inside(mx,my,c,y+172,fw,24)){int i=clamp((mx-c)/fstep,0,3);if(display_fps_index!=i){display_fps_index=i;display_apply(1);request_redraw();}}else if(inside(mx,my,c,y+316,160,24))settings_save();window_damage(SETTINGS);}}
+ /* Context menus have actual commands and a bounded hit-test rectangle. */
+diff --git a/source/qemu/VibeDesktopKDE/network_ui.h b/source/qemu/VibeDesktopKDE/network_ui.h
+index fdf5d40..2f78680 100644
+--- a/source/qemu/VibeDesktopKDE/network_ui.h
++++ b/source/qemu/VibeDesktopKDE/network_ui.h
+@@ -9,3 +9,3 @@ static char dhcp_message[64]="Select DHCP to request an address.";
+ static struct vm_wifi_status wlan;
+-static struct vm_wifi_scan scan;
++static struct vm_wifi_extended scan;
+ static struct vm_wifi_join join;
+@@ -76,3 +76,30 @@ static void wifi_status_refresh(void){
+ }
+-static void wifi_scan_now(void){if(!wifi_ok)return;memset(&scan,0,sizeof(scan));wifi_selected=-1;wifi_top=0;long r=desktop_native(VM_SYS_WIFI_SCAN,(uintptr_t)&scan,0,0);if(r<0||scan.count>VM_WIFI_SCAN_MAX){memset(&scan,0,sizeof(scan));vibe_snprintf(wifi_message,sizeof(wifi_message),"Scan failed (%ld).",r);}else{for(unsigned i=0;i<scan.count;i++)scan.aps[i].ssid[32]=0;vibe_snprintf(wifi_message,sizeof(wifi_message),"Scan complete: %u access points.",scan.count);}window_damage(NETWORK);}
++static void clip_text(int,int,int,const char *,uint32_t);
++static int wifi_drag, wifi_origin, wifi_track, wifi_grab;
++static int wifi_thumb(int height){
++    return scan.count<=4?height:clamp(4*height/(int)scan.count,16,height);
++}
++static int wifi_offset(int height){
++    return scan.count<=4?0:(height-wifi_thumb(height))*(int)wifi_top/((int)scan.count-4);
++}
++static void wifi_scrollbar(int x,int y,int h){
++    if(scan.count<=4)return;
++    roundrect(x+5,y,6,h,3,LINE,255);
++    roundrect(x+3,y+wifi_offset(h),10,wifi_thumb(h),5,
++              wifi_drag||inside(mx,my,x,y,16,h)?BLUE:MUTED,255);
++}
++static void wifi_motion(int y){
++    if(!wifi_drag||scan.count<=4)return;
++    int span=wifi_track-wifi_thumb(wifi_track);
++    int dy=clamp(y-wifi_origin-wifi_grab,0,span);
++    wifi_top=(unsigned)((dy*((int)scan.count-4)+span/2)/span);
++    window_damage(NETWORK);tray_damage();
++}
++static int wifi_grip(int x,int y,int h,int px,int py){
++    if(scan.count<=4||!inside(px,py,x,y,16,h))return 0;
++    int grab=py-y-wifi_offset(h),thumb=wifi_thumb(h);
++    wifi_grab=grab>=0&&grab<thumb?grab:thumb/2;
++    wifi_drag=1;wifi_origin=y;wifi_track=h;wifi_motion(py);return 1;
++}
++static void wifi_scan_now(void){wifi_drag=0;if(!wifi_ok)return;memset(&scan,0,sizeof(scan));wifi_selected=-1;wifi_top=0;long r=desktop_native(VM_SYS_WIFI_SCAN,(uintptr_t)&scan,sizeof(scan),0);if(r<0||scan.count>VM_WIFI_EXT_MAX){memset(&scan,0,sizeof(scan));vibe_snprintf(wifi_message,sizeof(wifi_message),"Scan failed (%ld).",r);}else{for(unsigned i=0;i<scan.count;i++)scan.aps[i].ssid[32]=0;vibe_snprintf(wifi_message,sizeof(wifi_message),"Scan complete: %u access points.",scan.count);}window_damage(NETWORK);}
+ static void wifi_choose(unsigned i){if(i>=scan.count)return;wifi_selected=(int)i;if(i<wifi_top)wifi_top=i;if(i>=wifi_top+4)wifi_top=i-3;cpstr(join.ssid,sizeof(join.ssid),scan.aps[i].ssid);wifi_wipe();wifi_field=1;window_damage(NETWORK);}
+@@ -98,3 +125,5 @@ static void draw_network(window_t *w){int x=w->x+12,y=w->y+TITLE_BAR_HEIGHT+12;c
+  wifi_button(x,y+m.wifi_buttons,88,"Scan",wifi_ok);wifi_button(x+96,y+m.wifi_buttons,112,"Disconnect",wifi_ok&&wlan.state==VM_WIFI_CONNECTED);
+- int rows=4;for(int i=0;i<rows;i++){int yy=y+m.rows+i*m.row_h;unsigned ix=wifi_top+(unsigned)i;rect(x,yy,w->w-24,m.row_h-1,(int)ix==wifi_selected?SELECT:i&1?PAPER:WHITE);if(ix<scan.count){struct vm_wifi_ap *a=&scan.aps[ix];vibe_snprintf(s,sizeof(s),"%s  |  %d dBm  |  %s",a->ssid,(int)a->rssi,a->auth==0?"Open":a->auth==3?"WPA2":"Secured");text(x+5,yy+3,s,INK,0);}else if(!i)text(x+5,yy+3,wifi_ok?"Scan for nearby networks":"No access points (not scanned)",MUTED,0);}
++ int rows=4;for(int i=0;i<rows;i++){int yy=y+m.rows+i*m.row_h;unsigned ix=wifi_top+(unsigned)i;rect(x,yy,w->w-24,m.row_h-1,(int)ix==wifi_selected?SELECT:i&1?PAPER:WHITE);if(ix<scan.count){struct vm_wifi_ap *a=&scan.aps[ix];vibe_snprintf(s,sizeof(s),"%s  |  %d dBm  |  %s",a->ssid,(int)a->rssi,a->auth==0?"Open":a->auth==3?"WPA2":"Secured");clip_text(x+5,yy+3,w->w-50,s,INK);}else if(!i)text(x+5,yy+3,wifi_ok?"Scan for nearby networks":"No access points (not scanned)",MUTED,0);}
++ wifi_scrollbar(x+w->w-40,y+m.rows,4*m.row_h);
++ if(scan.count){vibe_snprintf(s,sizeof(s),"%u-%u / %u",wifi_top+1,scan.count<4?scan.count:wifi_top+4,scan.count);text(x+222,y+m.wifi_buttons+3,s,MUTED,0);}
+  text(x,y+m.ssid_label,"SSID",MUTED,0);roundrect(x+74,y+m.ssid_box,w->w-100,26,3,wifi_field==0&&wifi_ok?SELECT:LINE,255);text(x+82,y+m.ssid_box+4,join.ssid,INK,0);text(x,y+m.pass_label,"Password",MUTED,0);roundrect(x+74,y+m.pass_box,w->w-100,26,3,wifi_field==1&&wifi_ok?SELECT:LINE,255);unsigned n=(unsigned)strlen(join.passphrase);for(unsigned i=0;i<n;i++)pw[i]='*';pw[n]=0;text(x+82,y+m.pass_box+4,pw,INK,1);
+@@ -102,3 +131,3 @@ static void draw_network(window_t *w){int x=w->x+12,y=w->y+TITLE_BAR_HEIGHT+12;c
+ }
+-static void network_click(window_t *w,int xx,int yy){int x=w->x+12,y=w->y+TITLE_BAR_HEIGHT+12;net_metrics_t m=net_metrics(w);if(inside(xx,yy,x+w->w-106,y-4,78,24)){wifi_status_refresh();return;}if(inside(xx,yy,x+w->w-214,y-4,100,24)){probe_start();return;}if(inside(xx,yy,x+w->w-190,y+25,78,24)){dhcp_ui_start();return;}if(inside(xx,yy,x+w->w-106,y+25,78,24)){dhcp_ui_static();return;}if(!wifi_ok)return;if(inside(xx,yy,x,y+m.wifi_buttons,88,24)){wifi_scan_now();return;}if(inside(xx,yy,x+96,y+m.wifi_buttons,112,24)){wifi_disconnect_now();return;}if(inside(xx,yy,x,y+m.rows,w->w-24,4*m.row_h)){wifi_choose(wifi_top+(unsigned)((yy-y-m.rows)/m.row_h));return;}if(inside(xx,yy,x+74,y+m.ssid_box,w->w-100,26))wifi_field=0;else if(inside(xx,yy,x+74,y+m.pass_box,w->w-100,26))wifi_field=1;else if(inside(xx,yy,x,y+m.connect,108,24))wifi_connect_now();window_damage(NETWORK);}
+-static void network_key(unsigned code){if(!wifi_ok)return;if(code==15){wifi_field=!wifi_field;window_damage(NETWORK);return;}if(code==28||code==96){wifi_connect_now();return;}if(code==103&&wifi_selected>0){wifi_choose((unsigned)(wifi_selected-1));return;}if(code==108&&wifi_selected+1<(int)scan.count){wifi_choose((unsigned)(wifi_selected+1));return;}char *p=wifi_field?join.passphrase:join.ssid;unsigned n=(unsigned)strlen(p),cap=wifi_field?sizeof(join.passphrase):sizeof(join.ssid);if(code==14&&n)p[n-1]=0;else if(!keys.ctrl&&!keys.alt&&n+1<cap){char c=note_ascii(code,keys.shift,keys.caps);if(c>=32&&c<=126){p[n]=c;p[n+1]=0;}}window_damage(NETWORK);}
++static void network_click(window_t *w,int xx,int yy){int x=w->x+12,y=w->y+TITLE_BAR_HEIGHT+12;net_metrics_t m=net_metrics(w);if(inside(xx,yy,x+w->w-106,y-4,78,24)){wifi_status_refresh();return;}if(inside(xx,yy,x+w->w-214,y-4,100,24)){probe_start();return;}if(inside(xx,yy,x+w->w-190,y+25,78,24)){dhcp_ui_start();return;}if(inside(xx,yy,x+w->w-106,y+25,78,24)){dhcp_ui_static();return;}if(!wifi_ok)return;if(inside(xx,yy,x,y+m.wifi_buttons,88,24)){wifi_scan_now();return;}if(inside(xx,yy,x+96,y+m.wifi_buttons,112,24)){wifi_disconnect_now();return;}if(wifi_grip(x+w->w-40,y+m.rows,4*m.row_h,xx,yy))return;if(inside(xx,yy,x,y+m.rows,w->w-24,4*m.row_h)){wifi_choose(wifi_top+(unsigned)((yy-y-m.rows)/m.row_h));return;}if(inside(xx,yy,x+74,y+m.ssid_box,w->w-100,26))wifi_field=0;else if(inside(xx,yy,x+74,y+m.pass_box,w->w-100,26))wifi_field=1;else if(inside(xx,yy,x,y+m.connect,108,24))wifi_connect_now();window_damage(NETWORK);}
++static void network_key(unsigned code){if(!wifi_ok)return;if(code==15){wifi_field=!wifi_field;window_damage(NETWORK);return;}if(code==28||code==96){wifi_connect_now();return;}if((code==104||code==109||code==102||code==107)&&scan.count){int last=(int)scan.count-1;wifi_choose(code==102?0:code==107?last:clamp((int)wifi_top+(code==104?-4:4),0,last));return;}if(code==103&&wifi_selected>0){wifi_choose((unsigned)(wifi_selected-1));return;}if(code==108&&wifi_selected+1<(int)scan.count){wifi_choose((unsigned)(wifi_selected+1));return;}char *p=wifi_field?join.passphrase:join.ssid;unsigned n=(unsigned)strlen(p),cap=wifi_field?sizeof(join.passphrase):sizeof(join.ssid);if(code==14&&n)p[n-1]=0;else if(!keys.ctrl&&!keys.alt&&n+1<cap){char c=note_ascii(code,keys.shift,keys.caps);if(c>=32&&c<=126){p[n]=c;p[n+1]=0;}}window_damage(NETWORK);}
+diff --git a/source/qemu/VibeDesktopKDE/time_ui.h b/source/qemu/VibeDesktopKDE/time_ui.h
+new file mode 100644
+index 0000000..d61d3da
+--- /dev/null
++++ b/source/qemu/VibeDesktopKDE/time_ui.h
+@@ -0,0 +1,167 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// Gregorian calendar and SNTP. All system time is UTC, offset is presentation only.
++#define VM_DAY 86400ULL
++#define VM_YEAR0 946684800ULL
++#define VM_YEAR_END 4102444800ULL
++#define VM_NTP_DELTA 2208988800ULL
++#ifndef VM_TIME_SERVER
++#define VM_TIME_SERVER VM_IPV4(162,159,200,1)
++#endif
++#ifndef VM_TIME_PORT
++#define VM_TIME_PORT 123
++#endif
++static int date_parts[6],bucharest=1,automatic=1;
++static int month_days(int y,int m){
++    static const int days[]={31,28,31,30,31,30,31,31,30,31,30,31};
++    return days[m-1]+(m==2&&y%4==0&&(y%100!=0||y%400==0));
++}
++static uint64_t date_start(int y,int m,int d){
++    uint64_t days=d-1;
++    for(int i=2000;i<y;i++)days+=365+(month_days(i,2)==29);
++    for(int i=1;i<m;i++)days+=month_days(y,i);
++    return VM_YEAR0+days*VM_DAY;
++}
++static void split_date(uint64_t t,int *v){
++    if(t<VM_YEAR0||t>=VM_YEAR_END+VM_DAY)t=VM_YEAR0;
++    int y=2000,m=1;
++    while(t>=date_start(y+1,1,1))y++;
++    while(m<12&&t>=date_start(y,m+1,1))m++;
++    v[0]=y;v[1]=m;v[2]=(int)((t-date_start(y,m,1))/VM_DAY)+1;
++    v[3]=(int)(t/3600%24);v[4]=(int)(t/60%60);v[5]=(int)(t%60);
++}
++static uint64_t last_sunday(int y,int m){
++    uint64_t end=date_start(y,m,31);
++    return end-((end/VM_DAY+4)%7)*VM_DAY+3600;
++}
++static uint64_t clock_local(uint64_t utc){
++    if(!bucharest||utc<VM_YEAR0||utc>=VM_YEAR_END)return utc;
++    int v[6];split_date(utc,v);
++    int dst=utc>=last_sunday(v[0],3)&&utc<last_sunday(v[0],10);
++    return utc+7200+dst*3600;
++}
++static uint64_t to_utc(const int *v){
++    uint64_t t=date_start(v[0],v[1],v[2])+v[3]*3600+v[4]*60+v[5];
++    if(!bucharest)return t;
++    // In the repeated hour choose standard time. Reject the missing spring hour.
++    if(clock_local(t-7200)==t)return t-7200;
++    if(clock_local(t-10800)==t)return t-10800;
++    return 0;
++}
++static unsigned read_be(const uint8_t *p){
++    return ((unsigned)p[0]<<24)|((unsigned)p[1]<<16)|((unsigned)p[2]<<8)|p[3];
++}
++static long time_sock=-1;
++static struct vm_udp_packet query;
++static uint64_t retry_at,sent_ms,previous_second;
++static int waiting,server_index;
++static const char *clock_message="Waiting for network";
++static void clock_stop(const char *msg,uint64_t when){
++    if(time_sock>=0)vibe_udp_close(time_sock);
++    time_sock=-1;waiting=0;retry_at=when;clock_message=msg;
++}
++static int ntp_reply(const struct vm_udp_packet *p,uint64_t elapsed,struct vm_time *out){
++    const uint8_t *b=p->bytes;
++    unsigned version=(b[0]>>3)&7;
++    if(p->address!=query.address||p->port!=query.port||p->length<48||
++       elapsed>5000||version<3||version>4||(b[0]&7)!=4||(b[0]>>6)==3||
++       b[1]==0||b[1]>15||memcmp(b+24,query.bytes+40,8)||
++       (!read_be(b+32)&&!read_be(b+36))||(!read_be(b+40)&&!read_be(b+44)))return 0;
++    uint64_t seconds=read_be(b+40);
++    if(seconds<VM_NTP_DELTA+VM_YEAR0)seconds+=1ULL<<32;
++    uint64_t ns=((uint64_t)read_be(b+44)*1000000000ULL>>32)+elapsed*500000ULL;
++    out->seconds=seconds-VM_NTP_DELTA+ns/1000000000;
++    out->nanoseconds=ns%1000000000;
++    return out->seconds>=VM_YEAR0&&out->seconds<VM_YEAR_END;
++}
++static void clock_poll(void){
++    struct vm_time mono={0},t={0};
++    if(vibe_clock_get(VM_CLOCK_MONOTONIC,&mono))return;
++    uint64_t ms=mono.seconds*1000+mono.nanoseconds/1000000;
++    if(previous_second!=mono.seconds){
++        previous_second=mono.seconds;
++        if(settings_page==3&&windows[SETTINGS].active)window_damage(SETTINGS);
++    }
++    if(!automatic||ms<retry_at)return;
++    if(time_sock<0){
++        struct vm_net_info net={0};
++        if(vibe_net_info(&net)||!net.address){clock_stop("Waiting for network",ms+3000);return;}
++        query=(struct vm_udp_packet){.address=server_index++%2?VM_IPV4(162,159,200,123):VM_TIME_SERVER,.port=VM_TIME_PORT,.length=48};
++        query.bytes[0]=0x23;
++        if(vibe_clock_get(VM_CLOCK_REALTIME,&t))t.seconds=VM_YEAR0;
++        unsigned s=(unsigned)(t.seconds+VM_NTP_DELTA);
++        for(int i=0;i<4;i++)query.bytes[40+i]=(uint8_t)(s>>(24-i*8));
++        if(desktop_native(VM_SYS_GETRANDOM,(uintptr_t)&query.bytes[44],4,0)!=4){
++            clock_stop("Waiting for entropy",ms+3000);return;
++        }
++        time_sock=vibe_udp_bind(0);
++        if(time_sock<0){clock_stop("UDP unavailable",ms+15000);return;}
++        sent_ms=ms;clock_message="Contacting time server...";
++    }
++    if(ms-sent_ms>5000){clock_stop("No reply. Retrying in 60 s",ms+60000);return;}
++    retry_at=ms+100;
++    if(!waiting){
++        long n=vibe_udp_send(time_sock,&query);
++        if(n==48){sent_ms=ms;waiting=1;}
++        else if(n<0&&vibe_errno!=11)clock_stop("Network error",ms+15000);
++        return;
++    }
++    struct vm_udp_packet reply={0};
++    long n=vibe_udp_recv(time_sock,&reply);
++    if(n<0){if(vibe_errno!=11)clock_stop("Network error",ms+15000);return;}
++    if(n>=48&&ntp_reply(&reply,ms-sent_ms,&t)){
++        long rc=desktop_native(VM_SYS_CLOCK_SET,t.seconds,t.nanoseconds,0);
++        clock_stop(rc?"Time update denied":"Synchronized via NTP",ms+3600000);
++        vibe_printf("[CLOCK] NTP set=%d UTC=%u\n",(int)rc,(unsigned)t.seconds);
++    }
++}
++static void clock_edit_now(void){
++    struct vm_time t={0};vibe_clock_get(VM_CLOCK_REALTIME,&t);
++    split_date(clock_local(t.seconds),date_parts);
++    if(date_parts[0]>2099)date_parts[0]=2099;
++}
++static void clock_draw(int x,int y){
++    char buf[64];int v[6];struct vm_time t={0};
++    vibe_clock_get(VM_CLOCK_REALTIME,&t);split_date(clock_local(t.seconds),v);
++    vibe_snprintf(buf,sizeof buf,"%04d-%02d-%02d    %02d:%02d:%02d",v[0],v[1],v[2],v[3],v[4],v[5]);
++    text(x,y+59,buf,INK,0);
++    button(x,y+86,175,"Europe / Bucharest",bucharest);button(x+184,y+86,72,"UTC",!bucharest);
++    button(x,y+122,144,automatic?"NTP enabled":"NTP disabled",automatic);
++    button(x+154,y+122,115,"Sync now",0);
++    text(x,y+155,clock_message,MUTED,0);
++    const char *names[]={"Year","Month","Day","Hour","Min","Sec"};
++    for(int i=0;i<6;i++){
++        int a=x+65*i;
++        center(a,y+188,58,names[i],MUTED);
++        button(a,y+211,58,"+",0);
++        vibe_snprintf(buf,sizeof buf,"%02d",date_parts[i]);
++        center(a,y+242,58,buf,INK);
++        button(a,y+266,58,"-",0);
++    }
++    button(x,y+308,160,"Apply manually",1);button(x+170,y+308,95,"Reset",0);
++    text(x,y+343,"Manual changes pause NTP until re-enabled.",MUTED,0);
++}
++static void clock_click(int x,int y){
++    if(inside(mx,my,x,y+86,175,24)||inside(mx,my,x+184,y+86,72,24)){
++        bucharest=mx<x+180;clock_edit_now();
++    }else if(inside(mx,my,x,y+122,144,24)||inside(mx,my,x+154,y+122,115,24)){
++        automatic=mx>=x+154||!automatic;
++        clock_stop(automatic?"Waiting for network":"Automatic sync off",0);
++    }else if(inside(mx,my,x+170,y+308,95,24))clock_edit_now();
++    else if(inside(mx,my,x,y+308,160,24)){
++        uint64_t utc=to_utc(date_parts);
++        if(utc<VM_YEAR0||utc>=VM_YEAR_END)clock_message="Invalid local date or DST gap";
++        else if(desktop_native(VM_SYS_CLOCK_SET,utc,0,0))clock_message="Time update denied";
++        else{automatic=0;clock_stop("Manual time applied",0);vibe_printf("[CLOCK] Manual UTC=%u\n",(unsigned)utc);}
++    }else for(int i=0;i<6;i++){
++        int a=x+i*65;
++        int delta=inside(mx,my,a,y+211,58,24)?1:inside(mx,my,a,y+266,58,24)?-1:0;
++        if(!delta)continue;
++        int lo[]={2000,1,1,0,0,0},hi[]={2099,12,month_days(date_parts[0],date_parts[1]),23,59,59};
++        date_parts[i]+=delta;
++        if(date_parts[i]>hi[i])date_parts[i]=lo[i];
++        if(date_parts[i]<lo[i])date_parts[i]=hi[i];
++        date_parts[2]=clamp(date_parts[2],1,month_days(date_parts[0],date_parts[1]));
++        break;
++    }
++    window_damage(SETTINGS);
++}
+diff --git a/source/qemu/VibeDesktopKDE/tray_ui.h b/source/qemu/VibeDesktopKDE/tray_ui.h
+index 34935a6..2662cf6 100644
+--- a/source/qemu/VibeDesktopKDE/tray_ui.h
++++ b/source/qemu/VibeDesktopKDE/tray_ui.h
+@@ -20,3 +20,3 @@ static int tray_inside(int x,int y){return tray_open&&inside(x,y,TRAY_LEFT,tray_
+ static int tray_icon_hit(int x,int y){if(inside(x,y,TRAY_NET_ICON,DOCK_Y,34,40))return TRAY_NETWORK;if(inside(x,y,TRAY_SOUND_ICON,DOCK_Y,45,40))return TRAY_SOUND;return 0;}
+-static void tray_close(void){if(!tray_open)return;tray_damage();tray_open=0;tray_volume_drag=0;dock_damage();}
++static void tray_close(void){if(!tray_open)return;tray_damage();tray_open=0;wifi_drag=0;tray_volume_drag=0;dock_damage();}
+ static void tray_toggle(int which){if(tray_open==which){tray_close();return;}tray_close();path_cancel();if(menu_open)menu_toggle();if(notices_open){notices_open=0;add_damage(SCREEN_WIDTH-480,BOTTOM-340,480,340);}ctx_close();tray_open=which;tray_refresh_at=0;tray_last_mode=-1;if(which==TRAY_NETWORK)wifi_status_refresh();else audio_available=desktop_native(VM_SYS_AUDIO_STATUS,0,0,0);tray_damage();dock_damage();}
+@@ -27,3 +27,4 @@ static void tray_network_draw(int x,int y,int h){char s[96],ip[24];text(x+14,y+1
+  if(dhcp_available&&(wired_dhcp.state==VM_DHCP_DISCOVER||wired_dhcp.state==VM_DHCP_REQUEST))text(x+14,y+95,"Requesting address...",MUTED,0);else if(dhcp_available&&wired_dhcp.state==VM_DHCP_FAILED)text(x+14,y+95,"DHCP request failed",MUTED,0);
+- rect(x+1,y+120,TRAY_W-2,1,LINE);text(x+14,y+130,"Wireless",INK,0);if(!wifi_ok){clip_text(x+103,y+130,TRAY_W-117,"Not available",MUTED);}else{tray_row(x+TRAY_W-90,y+124,76,28,"Scan",1);if(wlan.state==VM_WIFI_CONNECTED){circle(x+18,y+165,4,C(0x46aa80));clip_text(x+29,y+156,TRAY_W-136,wlan.ssid,INK);tray_row(x+TRAY_W-106,y+151,92,28,"Disconnect",1);}else text(x+14,y+156,"Not connected",MUTED,0);for(unsigned i=0;i<4;i++){unsigned k=wifi_top+i;int yy=y+183+(int)i*28;if(k>=scan.count){if(i==0)text(x+14,yy+5,"Scan for available networks",MUTED,0);break;}struct vm_wifi_ap *ap=&scan.aps[k];if(inside(mx,my,x+6,yy,TRAY_W-12,27))roundrect(x+6,yy,TRAY_W-12,27,4,SELECT,255);clip_text(x+14,yy+5,TRAY_W-132,ap->ssid,INK);vibe_snprintf(s,sizeof(s),"%d dBm",(int)ap->rssi);text(x+TRAY_W-103,yy+5,s,MUTED,0);tray_signal(x+TRAY_W-35,yy+4,clamp(((int)ap->rssi+100)/13,0,4));}}
++ rect(x+1,y+120,TRAY_W-2,1,LINE);text(x+14,y+130,"Wireless",INK,0);if(!wifi_ok){clip_text(x+103,y+130,TRAY_W-117,"Not available",MUTED);}else{tray_row(x+TRAY_W-90,y+124,76,28,"Scan",1);if(wlan.state==VM_WIFI_CONNECTED){circle(x+18,y+165,4,C(0x46aa80));clip_text(x+29,y+156,TRAY_W-136,wlan.ssid,INK);tray_row(x+TRAY_W-106,y+151,92,28,"Disconnect",1);}else text(x+14,y+156,"Not connected",MUTED,0);for(unsigned i=0;i<4;i++){unsigned k=wifi_top+i;int yy=y+183+(int)i*28;if(k>=scan.count){if(i==0)text(x+14,yy+5,"Scan for available networks",MUTED,0);break;}struct vm_wifi_ap *ap=&scan.aps[k];if(inside(mx,my,x+6,yy,TRAY_W-12,27))roundrect(x+6,yy,TRAY_W-12,27,4,SELECT,255);clip_text(x+14,yy+5,TRAY_W-150,ap->ssid,INK);vibe_snprintf(s,sizeof(s),"%d dBm",(int)ap->rssi);text(x+TRAY_W-121,yy+5,s,MUTED,0);tray_signal(x+TRAY_W-53,yy+4,clamp(((int)ap->rssi+100)/13,0,4));}}
++ if(wifi_ok)wifi_scrollbar(x+TRAY_W-21,y+183,112);
+  rect(x+1,y+h-38,TRAY_W-2,1,LINE);tray_row(x+4,y+h-34,TRAY_W-8,30,"Network Settings  >",1);
+@@ -44,3 +45,3 @@ static void tray_set_volume(int n){if(audio_available!=1)return;int next=clamp(n
+ static void tray_drag_volume(void){tray_set_volume(((mx-tray_volume_x())*100+TRAY_VOLUME_W/2)/TRAY_VOLUME_W);}
+-static int tray_click(void){int hit=tray_icon_hit(mx,my);if(hit){tray_toggle(hit);return 1;}if(!tray_open)return 0;if(!tray_inside(mx,my)){tray_close();return my<BOTTOM;}int x=TRAY_LEFT,y=tray_y(),h=tray_height();if(my>=y+h-34){int which=tray_open;tray_close();if(which==TRAY_NETWORK)open_window(NETWORK);else ctx_action(A_SOUND);return 1;}if(tray_open==TRAY_NETWORK){if(wifi_ok&&inside(mx,my,x+TRAY_W-90,y+124,76,28)){wifi_scan_now();tray_damage();}else if(wifi_ok&&wlan.state==VM_WIFI_CONNECTED&&inside(mx,my,x+TRAY_W-106,y+151,92,28)){wifi_disconnect_now();tray_damage();}else if(wifi_ok&&inside(mx,my,x+6,y+183,TRAY_W-12,112)){unsigned k=wifi_top+(unsigned)(my-y-183)/28;if(k<scan.count){tray_close();open_window(NETWORK);wifi_choose(k);}}return 1;}if(inside(mx,my,x+TRAY_W-130,y+4,116,29)){tray_close();open_window(PLAYER);return 1;}int vy=tray_volume_y();if(audio_available==1&&inside(mx,my,x+8,vy-14,35,30)){muted=!muted;if(windows[SETTINGS].active&&!windows[SETTINGS].minimized)window_damage(SETTINGS);dock_damage();if(tray_open)tray_damage();return 1;}if(audio_available==1&&inside(mx,my,tray_volume_x()-8,vy-12,TRAY_VOLUME_W+16,27)){tray_volume_drag=1;tray_drag_volume();return 1;}if(tray_has_media()){int cx=x+(TRAY_W-176)/2;if(inside(mx,my,cx,y+210,176,30)){int a=(mx-cx)/44;if(a==1)player_toggle();else if(a==2)player_stop();else if(player_seekable())player_key(a==0?105:106);tray_damage();}else if(player_seekable()&&inside(mx,my,x+14,y+238,TRAY_W-28,18)){player_seek_fraction((unsigned)(mx-x-14),TRAY_W-28);tray_damage();}}
++static int tray_click(void){int hit=tray_icon_hit(mx,my);if(hit){tray_toggle(hit);return 1;}if(!tray_open)return 0;if(!tray_inside(mx,my)){tray_close();return my<BOTTOM;}int x=TRAY_LEFT,y=tray_y(),h=tray_height();if(my>=y+h-34){int which=tray_open;tray_close();if(which==TRAY_NETWORK)open_window(NETWORK);else ctx_action(A_SOUND);return 1;}if(tray_open==TRAY_NETWORK){if(wifi_ok&&inside(mx,my,x+TRAY_W-90,y+124,76,28)){wifi_scan_now();tray_damage();}else if(wifi_ok&&wlan.state==VM_WIFI_CONNECTED&&inside(mx,my,x+TRAY_W-106,y+151,92,28)){wifi_disconnect_now();tray_damage();}else if(wifi_ok&&wifi_grip(x+TRAY_W-21,y+183,112,mx,my))return 1;else if(wifi_ok&&inside(mx,my,x+6,y+183,TRAY_W-12,112)){unsigned k=wifi_top+(unsigned)(my-y-183)/28;if(k<scan.count){tray_close();open_window(NETWORK);wifi_choose(k);}}return 1;}if(inside(mx,my,x+TRAY_W-130,y+4,116,29)){tray_close();open_window(PLAYER);return 1;}int vy=tray_volume_y();if(audio_available==1&&inside(mx,my,x+8,vy-14,35,30)){muted=!muted;if(windows[SETTINGS].active&&!windows[SETTINGS].minimized)window_damage(SETTINGS);dock_damage();if(tray_open)tray_damage();return 1;}if(audio_available==1&&inside(mx,my,tray_volume_x()-8,vy-12,TRAY_VOLUME_W+16,27)){tray_volume_drag=1;tray_drag_volume();return 1;}if(tray_has_media()){int cx=x+(TRAY_W-176)/2;if(inside(mx,my,cx,y+210,176,30)){int a=(mx-cx)/44;if(a==1)player_toggle();else if(a==2)player_stop();else if(player_seekable())player_key(a==0?105:106);tray_damage();}else if(player_seekable()&&inside(mx,my,x+14,y+238,TRAY_W-28,18)){player_seek_fraction((unsigned)(mx-x-14),TRAY_W-28);tray_damage();}}
+  return 1;
+diff --git a/source/qemu/native/services-qemu/abi/vm_time.h b/source/qemu/native/services-qemu/abi/vm_time.h
+index d989b7c..0a3510f 100644
+--- a/source/qemu/native/services-qemu/abi/vm_time.h
++++ b/source/qemu/native/services-qemu/abi/vm_time.h
+@@ -6,3 +6,3 @@
+ enum vm_clock_id { VM_CLOCK_MONOTONIC, VM_CLOCK_REALTIME };
+-enum vm_time_call { VM_SYS_CLOCK_GET = 69, VM_SYS_NANOSLEEP = 70 };
++enum vm_time_call { VM_SYS_CLOCK_GET = 69, VM_SYS_NANOSLEEP = 70, VM_SYS_CLOCK_SET = 230 };
+ 
+diff --git a/source/qemu/native/services-qemu/abi/wifi_calls.h b/source/qemu/native/services-qemu/abi/wifi_calls.h
+index 2e75153..12a6595 100644
+--- a/source/qemu/native/services-qemu/abi/wifi_calls.h
++++ b/source/qemu/native/services-qemu/abi/wifi_calls.h
+@@ -8,2 +8,3 @@ enum vm_wifi_state { VM_WIFI_UNAVAILABLE, VM_WIFI_IDLE, VM_WIFI_JOINING, VM_WIFI
+ #define VM_WIFI_SCAN_MAX 12u
++#define VM_WIFI_EXT_MAX 64u
+ 
+@@ -22,2 +23,3 @@ struct vm_wifi_ap {
+ struct vm_wifi_scan { uint32_t count; struct vm_wifi_ap aps[VM_WIFI_SCAN_MAX]; };
++struct vm_wifi_extended { uint32_t count; struct vm_wifi_ap aps[VM_WIFI_EXT_MAX]; };
+ struct vm_wifi_join { char ssid[33], passphrase[65]; };
+diff --git a/source/qemu/native/services-qemu/main.c b/source/qemu/native/services-qemu/main.c
+index ee94821..9797020 100644
+--- a/source/qemu/native/services-qemu/main.c
++++ b/source/qemu/native/services-qemu/main.c
+@@ -180,2 +180,5 @@ static unsigned proc_caps[VM_PROCS];
+ static unsigned proc_uid[VM_PROCS];
++static unsigned clock_desktop[VM_PROCS];
++static uint64_t wall_set_seconds,wall_set_ticks;
++static unsigned wall_set_ns;
+ static int login_pending,account_mode;
+@@ -1425,3 +1428,5 @@ static int64_t spawn_file(unsigned caller,const char *path,uint64_t output,uint6
+     if(load_elf(i,p,0,0,i+1,data,v->size))fail("file ELF load");
+-    sched.thread[i].affinity=sched.thread[caller].affinity;launch_stack(i);proc_uid[p]=proc_uid[pp];proc_caps[p]=proc_caps[pp];proc_umask[p]=proc_umask[pp];
++    sched.thread[i].affinity=sched.thread[caller].affinity;launch_stack(i);
++    clock_desktop[p]=pp==0 && idx==vf_lookup(&vfs,"/bin/desktop") && !disk.inode[idx];
++    proc_uid[p]=proc_uid[pp];proc_caps[p]=proc_caps[pp];proc_umask[p]=proc_umask[pp];
+     if(plan){
+@@ -1507,3 +1512,3 @@ static int64_t posix_fork(unsigned parent){
+     }
+-    sched.thread[i].affinity=sched.thread[parent].affinity;vf_copy(cwd[p],cwd[pp]);proc_uid[p]=proc_uid[pp];proc_caps[p]=proc_caps[pp];proc_umask[p]=proc_umask[pp];stack_no[i]=0;
++    sched.thread[i].affinity=sched.thread[parent].affinity;vf_copy(cwd[p],cwd[pp]);clock_desktop[p]=0;proc_uid[p]=proc_uid[pp];proc_caps[p]=proc_caps[pp];proc_umask[p]=proc_umask[pp];stack_no[i]=0;
+     vx_reset_process(p);vx_clone(i,parent);memset(&threads[i],0,sizeof(threads[i]));threads[i].ctx=threads[parent].ctx;threads[i].ctx.c.x[0]=0;
+@@ -1533,3 +1538,3 @@ static int64_t posix_exec(unsigned i,uint64_t address,uint64_t request){
+     if(load_elf(i,p,0,0,i+1,data,v->size))fail("exec validated image");
+-    launch_stack(i);clear_tid[i]=0;vx_exec(i);pf_exec(&posix_fds,&services,&fds[p],p);
++    launch_stack(i);clock_desktop[p]=0;clear_tid[i]=0;vx_exec(i);pf_exec(&posix_fds,&services,&fds[p],p);
+     return 0;
+@@ -1893,9 +1898,20 @@ static int exception_set(unsigned parent, uint64_t handle, uint64_t port) {
+ 
+-static void fs_clock_stamp(void) {
++/* Separate wall-clock anchor. Never modify epoch, timer queues or TCP deadlines. */
++static struct vm_time wall_now(void){
++    if(wall_set_seconds){
++        struct vm_time t=vm_time_from_ticks(now()-wall_set_ticks,(uint32_t)frequency,0);
++        t.seconds+=wall_set_seconds;
++        t.nanoseconds+=wall_set_ns;
++        if(t.nanoseconds>=1000000000){t.nanoseconds-=1000000000;t.seconds++;}
++        return t;
++    }
+ #ifdef VM_TARGET_PI
+-    txn.wall_seconds = (uint32_t)pi_wall_seconds();
++    return (struct vm_time){pi_wall_seed?pi_wall_seconds():0,0};
+ #else
+-    txn.wall_seconds = rtc_ready ? bios_devices.rtc_seconds() : 0;
++    return (struct vm_time){rtc_ready?bios_devices.rtc_seconds():0,0};
+ #endif
+ }
++static void fs_clock_stamp(void) {
++    txn.wall_seconds=(uint32_t)wall_now().seconds;
++}
+ 
+@@ -2467,9 +2483,4 @@ static int clock_read(unsigned proc, uint64_t clock, uint64_t dest) {
+     else if (clock == VM_CLOCK_REALTIME) {
+-#ifdef VM_TARGET_PI
+-        if (!pi_wall_seed) return -19;
+-        value.seconds=pi_wall_seconds(); /* approximate image/EXT4-seeded software clock */
+-#else
+-        if (!rtc_ready) return -19;
+-        value.seconds = bios_devices.rtc_seconds();
+-#endif
++        value=wall_now();
++        if(!value.seconds)return -19;
+     } else return -22;
+@@ -2693,3 +2704,5 @@ static int pi_wifi_start(void){
+ 
+-static int wifi_syscall(unsigned proc, unsigned operation, uint64_t address) {
++static int wifi_syscall(unsigned proc, unsigned operation, uint64_t address, uint64_t bytes) {
++    /* Older clients supply zero and have only 508 bytes of storage. */
++    unsigned extended = bytes == sizeof(struct vm_wifi_extended);
+     if (!(proc_caps[proc] & VM_CAP_NETWORK)) return -13;
+@@ -2702,3 +2715,3 @@ static int wifi_syscall(unsigned proc, unsigned operation, uint64_t address) {
+         struct vm_wifi_status status;
+-        struct vm_wifi_scan scan;
++        struct vm_wifi_extended scan;
+     } request = {0};
+@@ -2713,3 +2726,3 @@ static int wifi_syscall(unsigned proc, unsigned operation, uint64_t address) {
+     } else if (operation != VM_SYS_WIFI_LEAVE) {
+-        size = operation == VM_SYS_WIFI_SCAN ? sizeof(request.scan) : sizeof(request.status);
++        size = operation == VM_SYS_WIFI_SCAN ? (extended?sizeof(request.scan):sizeof(struct vm_wifi_scan)) : sizeof(request.status);
+         if (user_check(proc, address, size, 1)) return -14;
+@@ -2726,3 +2739,3 @@ static int wifi_syscall(unsigned proc, unsigned operation, uint64_t address) {
+     case VM_SYS_WIFI_SCAN:
+-        result = vb_pi_net.scan(request.scan.aps, VM_WIFI_SCAN_MAX);
++        result = vb_pi_net.scan(request.scan.aps, extended?VM_WIFI_EXT_MAX:VM_WIFI_SCAN_MAX);
+         if (result >= 0) request.scan.count = (unsigned)result;
+@@ -2921,3 +2934,3 @@ static enum vm_state user_svc(unsigned i,uint64_t tick){
+         case VM_SYS_WIFI_INIT: case VM_SYS_WIFI_STATUS: case VM_SYS_WIFI_SCAN: case VM_SYS_WIFI_JOIN: case VM_SYS_WIFI_LEAVE:
+-            x[0] = (uint64_t)wifi_syscall(s->proc, (unsigned)x[8], a);
++            x[0] = (uint64_t)wifi_syscall(s->proc, (unsigned)x[8], a, x[1]);
+             break;
+@@ -3070,2 +3083,7 @@ static enum vm_state user_svc(unsigned i,uint64_t tick){
+             break;
++        case VM_SYS_CLOCK_SET:
++            if(!clock_desktop[s->proc]||display_owner!=s->proc+1)x[0]=(uint64_t)-1;
++            else if(a<946684800||a>=4102444800ULL||x[1]>=1000000000)x[0]=(uint64_t)-22;
++            else{wall_set_ticks=now();wall_set_seconds=a;wall_set_ns=(unsigned)x[1];x[0]=0;}
++            break;
+         case VM_SYS_CLOCK_GET:x[0]=(uint64_t)(int64_t)clock_read(s->proc,a,x[1]);break;
+diff --git a/source/qemu/ports/pi/wifi-usb/kernel/cyw43.c b/source/qemu/ports/pi/wifi-usb/kernel/cyw43.c
+index 78382b1..a6494ea 100644
+--- a/source/qemu/ports/pi/wifi-usb/kernel/cyw43.c
++++ b/source/qemu/ports/pi/wifi-usb/kernel/cyw43.c
+@@ -197,3 +197,3 @@ static int join_fail;   /* 0=none 1=generic 3=no-net 4=bad-auth */
+ /* Scan state */
+-static wifi_scan_result_t scan_results[16];
++static wifi_scan_result_t scan_results[VM_WIFI_EXT_MAX];
+ static int scan_count;
+@@ -404,3 +404,3 @@ static void handle_event(const uint8_t *e, uint32_t avail) {
+                     /* partial: one BSS */
+-                    if (dlen < ESCAN_RESULT_HDR_LEN + 126 || scan_count >= 16) break;
++                    if (dlen < ESCAN_RESULT_HDR_LEN + 126 || scan_count >= (int)VM_WIFI_EXT_MAX) break;
+                     const uint8_t *b = d + ESCAN_RESULT_HDR_LEN;

@@ -39,6 +39,8 @@ def build(base,out,accounts):
         records.append('{"%s","%s",%d},\n'%(name,h,999+i if i else 0))
     with tempfile.TemporaryDirectory() as td:
         d=Path(td)
+        from greeter_font import generate
+        generate(ROOT,d/'glyphs.inc')
         (d/'accounts.inc').write_text(''.join(records))
         subprocess.run([ROOT/'unix/out/sdk/vmcc','-Os','-I'+td,'-I'+str(ROOT/'source/qemu/native/services-qemu'),Path(__file__).with_name('login.c'),'-o',d/'login'],check=True)
         login=(d/'login').read_bytes()
@@ -54,6 +56,9 @@ def build(base,out,accounts):
     if pos!=len(data) or b'/sbin/session' in entries:raise ValueError('Unexpected base image')
     target='build/services-qemu/app-session.elf'
     subprocess.run(['make','-C',ROOT/'source/qemu','-f','native/services-qemu/Makefile',target],check=True)
+    desktop='build/services-qemu/app-desktop.elf'
+    subprocess.run(['make','-C',ROOT/'source/qemu','-f','native/services-qemu/Makefile',desktop],check=True)
+    entries[b'/bin/desktop']=(ROOT/'source/qemu'/desktop).read_bytes()
     entries[b'/sbin/session']=(ROOT/'source/qemu'/target).read_bytes()
     entries[b'/sbin/init']=login
     entries[b'/etc/passwd']=''.join(passwd).encode()

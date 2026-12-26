@@ -8,6 +8,7 @@ out="$root/out-0.7"
 if [[ -f "$root/out-0.7-gui/SHA256SUMS" ]]; then
     out="$root/out-0.7-gui"
 fi
+if [[ -f "$root/out-0.7-plasma/SHA256SUMS" ]]; then out="$root/out-0.7-plasma"; fi
 if [[ ! -f "$out/SHA256SUMS" ]]; then
     echo "No completed 0.7 build found under $root. Finish the build before launching QEMU." >&2
     exit 1

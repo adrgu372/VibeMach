@@ -11,7 +11,9 @@ printf "%s\n" "*" > "$target/.gitignore"
 unzip -q "$archive" -d "$target"
 cd "$target/VibeMach-0.6.1"
 patch -p1 --fuzz=0 --batch --forward < ../../v07/engine.patch
+bash ../../v07/platform.sh
 mkdir v07
 cp ../../v07/*.{c,py,sh,h} v07/
+cp ../../v07/platform.patch v07/
 echo "Prepared $PWD"
 if (( $# )); then bash v07/build.sh "$@"; fi
